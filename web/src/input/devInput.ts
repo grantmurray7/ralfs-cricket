@@ -100,9 +100,10 @@ export class DevSwingInput {
 
   private getStancePose(): { pos: THREE.Vector3; quat: THREE.Quaternion } {
     const offSign = this.config.handedness === 'RHB' ? 1 : -1;
-    // Natural cricket guard stance clearly framed in the living room camera
-    const pos = new THREE.Vector3(0.3 * offSign, 0.48, 0.14);
-    const euler = new THREE.Euler(0.14, -0.32 * offSign, -0.18 * offSign, 'YXZ');
+    // Natural cricket guard stance: hands/handle closer to body & slightly forward (-Z),
+    // toe angled outward to the off side (+X for RHB) and slightly back toward the blockhole
+    const pos = new THREE.Vector3(0.24 * offSign, 0.42, -0.1);
+    const euler = new THREE.Euler(-0.18, -0.26 * offSign, 0.24 * offSign, 'YXZ');
     return { pos, quat: new THREE.Quaternion().setFromEuler(euler) };
   }
 

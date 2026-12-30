@@ -109,10 +109,10 @@ class SyntheticSwingSource:
             pos = (x, y, z)
             quat = euler_yxz_to_quat(pitch, yaw * min(1.0, u * 1.6), -0.14 * off)
         else:
-            # Subtle realistic guard stance tap
+            # Subtle realistic guard stance tap (handle closer to batter, toe out toward off side)
             tap = abs(math.sin(now * 3.0)) * 0.035
-            pos = (0.30 * off, 0.36 + tap, 0.22)
-            quat = euler_yxz_to_quat(0.18, -0.35 * off, -0.22 * off)
+            pos = (0.24 * off, 0.42 + tap, -0.10)
+            quat = euler_yxz_to_quat(-0.18, -0.26 * off, 0.24 * off)
 
         vel = (
             (pos[0] - self._prev_pos[0]) / dt,
