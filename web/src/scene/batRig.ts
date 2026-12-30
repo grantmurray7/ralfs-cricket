@@ -196,7 +196,7 @@ export class BatRig {
 
     const speed = this.currentVel.length();
     const trailMat = this.trailMesh.material as THREE.MeshBasicMaterial;
-    trailMat.opacity = Math.min(0.32, Math.max(0, (speed - 3.0) * 0.025));
+    trailMat.opacity = Math.min(0.44, Math.max(0, (speed - 2.5) * 0.032));
 
     for (let i = 0; i < TRAIL_SAMPLES; i++) {
       const t = this.toeHistory[i];

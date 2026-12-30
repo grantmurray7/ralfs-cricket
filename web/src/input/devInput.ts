@@ -7,13 +7,20 @@ import type {
 import type { ActiveDelivery } from '../engine/ballPhysics';
 
 interface SwingArc {
+  name: string;
   duration: number;
   elapsed: number;
-  impactT: number; // normalized [0..1] when bat reaches peak contact plane
-  startPos: THREE.Vector3;
+  backliftT: number; // 0 -> backliftT: lift bat into shot-specific backlift
+  impactT: number; // backliftT -> impactT: curved accelerating strike into ball
+  followT: number; // impactT -> followT: sweeping follow-through; followT -> 1.0: hold finish pose
+  entryPos: THREE.Vector3;
+  backliftPos: THREE.Vector3;
+  downCtrlPos: THREE.Vector3;
   impactPos: THREE.Vector3;
+  followCtrlPos: THREE.Vector3;
   followPos: THREE.Vector3;
-  startEuler: THREE.Euler;
+  entryEuler: THREE.Euler;
+  backliftEuler: THREE.Euler;
   impactEuler: THREE.Euler;
   followEuler: THREE.Euler;
   peakSpeedMps: number;
@@ -198,15 +205,13 @@ export class DevSwingInput {
   }
 
   /**
-   * Classic Brian Lara Cricket 360° Compass Swipe Mapping:
-   * - Swipe UP (↑): Straight Drive (0°)
-   * - Swipe UP-RIGHT (↗): Cover Drive / Extra Cover (+45°)
-   * - Swipe RIGHT (→): Square Cut to Off Side (+90°)
-   * - Swipe DOWN-RIGHT (↘): Late Cut / Third Man (+130°)
-   * - Swipe UP-LEFT (↖): On Drive / Mid-Wicket (-45°)
-   * - Swipe LEFT (←): Pull Shot / Square Leg (-90°)
-   * - Swipe DOWN-LEFT (↙): Fine Leg Glance / Hook (-130°)
-   * - Fast flick or Right-Click / Shift+Drag = Lofted Shot (go for SIX!)
+   * Classic Brian Lara Cricket 360° Compass Swipe Mapping with distinct biomechanical strokes:
+   * - Swipe RIGHT (→) / DOWN-RIGHT (↘): High backlift -> horizontal SQUARE CUT / LATE CUT swinging around to the right!
+   * - Swipe LEFT (←) / DOWN-LEFT (↙): High off-shoulder cock -> horizontal PULL SHOT / HOOK whipping across to the left!
+   * - Swipe UP-RIGHT (↗): Vertical high backlift -> flowing COVER DRIVE with high-elbow pose!
+   * - Swipe UP (↑): Vertical high backlift -> pure STRAIGHT DRIVE pendulum down the ground!
+   * - Swipe UP-LEFT (↖): Vertical backlift -> closed-face ON DRIVE / MID-WICKET WHIP!
+   * - Right-Click / Shift+Drag: Deep backlift -> explosive LOFTED BIG HIT for SIX!
    */
   public triggerMouseSwing(
     dxPx: number,
@@ -215,108 +220,229 @@ export class DevSwingInput {
     activeBall?: ActiveDelivery | null,
     loftShot = false
   ): void {
-    const offSign = this.config.handedness === 'RHB' ? 1 : -1;
-
     // Pure 360° compass angle: 0 = straight up (-Z), +PI/2 = right (+X), -PI/2 = left (-X)
     const rawAzimuth = Math.atan2(dxPx, -dyPx);
-    // Clamp behind-wicket angles softly to ±138° (Third Man / Fine Leg) so shots stay realistic
     const shotAzimuth = THREE.MathUtils.clamp(
       rawAzimuth,
       THREE.MathUtils.degToRad(-138),
       THREE.MathUtils.degToRad(138)
     );
 
-    // 3D ground direction vector for this compass shot
+    // Check if ball is within the playable hitting window (~0.38s early to ~0.06s past crease)
     const dirX = Math.sin(shotAzimuth);
-    const dirZ = -Math.cos(shotAzimuth);
-
-    // Check if ball is within the playable hitting window (~0.36s early to ~0.05s past crease)
-    let impactPos = new THREE.Vector3(dirX * 0.28, 0.58, 0.0);
-    let swingDuration = 0.28;
-    let impactT = 0.34;
+    let impactPos = new THREE.Vector3(dirX * 0.34, 0.62, 0.0);
+    let leadToImpactSec = 0.145;
     let timingPowerScale = 1.0;
 
     if (activeBall && !activeBall.hitByBat && activeBall.vel.z > 1) {
       const tToCrease = (0 - activeBall.pos.z) / activeBall.vel.z;
       if (tToCrease >= -0.06 && tToCrease <= 0.38) {
-        const leadSec = THREE.MathUtils.clamp(tToCrease, 0.045, 0.26);
-        swingDuration = Math.max(0.24, leadSec / 0.38);
-        impactT = leadSec / swingDuration;
+        leadToImpactSec = THREE.MathUtils.clamp(tToCrease, 0.075, 0.25);
 
-        // Predict exact ball crossing point (expanded reach +/-0.98m for wide cuts & pulls!)
         const predX = THREE.MathUtils.clamp(
-          activeBall.pos.x + activeBall.vel.x * leadSec,
+          activeBall.pos.x + activeBall.vel.x * leadToImpactSec,
           -0.98,
           0.98
         );
         const predY = THREE.MathUtils.clamp(
-          activeBall.pos.y + activeBall.vel.y * leadSec - 0.5 * 9.81 * leadSec * leadSec,
+          activeBall.pos.y +
+            activeBall.vel.y * leadToImpactSec -
+            0.5 * 9.81 * leadToImpactSec * leadToImpactSec,
           0.14,
           1.28
         );
         const predZ = THREE.MathUtils.clamp(
-          activeBall.pos.z + activeBall.vel.z * leadSec,
+          activeBall.pos.z + activeBall.vel.z * leadToImpactSec,
           -0.35,
           0.65
         );
 
-        const timingErr = Math.abs(tToCrease - 0.14);
-        timingPowerScale = THREE.MathUtils.clamp(1.12 - timingErr * 1.25, 0.72, 1.08);
-
+        const timingErr = Math.abs(tToCrease - 0.15);
+        timingPowerScale = THREE.MathUtils.clamp(1.12 - timingErr * 1.2, 0.72, 1.08);
         impactPos.set(predX, predY, predZ);
       }
     }
 
-    // Bat face normal (-Z_bat) rotates to shotAzimuth via yaw = -shotAzimuth
-    const yaw = -shotAzimuth;
-    const absAzDeg = Math.abs(THREE.MathUtils.radToDeg(shotAzimuth));
+    const speedKph =
+      THREE.MathUtils.clamp((pxPerSec / 820) * this.config.batSpeedKph, 74, 128) *
+      timingPowerScale *
+      (loftShot ? 1.18 : 1.0);
 
-    // Authentic horizontal cross-bat roll for Square Cuts (right) & Pull Shots (left)!
-    let roll = 0;
-    if (absAzDeg > 58) {
-      const crossFactor = Math.min(1, (absAzDeg - 58) / 40);
-      roll = -Math.sign(shotAzimuth) * 0.85 * crossFactor;
+    this.activeSwing = this.buildChoreographedSwing({
+      shotAzimuth,
+      impactPos,
+      leadToImpactSec,
+      loftShot,
+      speedMps: speedKph / 3.6,
+      source: 'mouse',
+    });
+  }
+
+  /**
+   * Builds a distinct 3-stage curved Bezier cricket swing tailored to the shot archetype
+   * (Square Cut, Pull Shot, Cover Drive, Straight Drive, On Drive, or Lofted Hit).
+   */
+  private buildChoreographedSwing(params: {
+    shotAzimuth: number;
+    impactPos: THREE.Vector3;
+    leadToImpactSec: number;
+    loftShot: boolean;
+    speedMps: number;
+    source: 'mouse' | 'preset';
+    defensive?: boolean;
+  }): SwingArc {
+    const { shotAzimuth, impactPos, leadToImpactSec, loftShot, speedMps, source, defensive } =
+      params;
+    const offSign = this.config.handedness === 'RHB' ? 1 : -1;
+    // Signed angle relative to batter's off side (+deg = off side, -deg = leg side)
+    const relOffDeg = THREE.MathUtils.radToDeg(shotAzimuth) * offSign;
+    const dirX = Math.sin(shotAzimuth);
+    const dirZ = -Math.cos(shotAzimuth);
+    const yaw = -shotAzimuth;
+
+    const baseLoftDeg = defensive ? -14 : loftShot ? 27 : 0;
+    const loftRad = THREE.MathUtils.degToRad(
+      THREE.MathUtils.clamp(baseLoftDeg + this.config.loftBiasDeg, -18, 38)
+    );
+
+    // Timing budget: snappy backlift + strike hitting exact leadToImpactSec,
+    // followed by a clearly readable sweeping follow-through + 0.16s finish pose hold!
+    const followDur = defensive ? 0.22 : 0.38;
+    const duration = leadToImpactSec + followDur;
+    const impactT = THREE.MathUtils.clamp(leadToImpactSec / duration, 0.18, 0.52);
+    const backliftT = impactT * 0.42;
+    const followT = impactT + (1 - impactT) * 0.66;
+
+    const entryPos = this.curPos.clone();
+    const entryEuler = new THREE.Euler().setFromQuaternion(this.curQuat, 'YXZ');
+
+    let name = 'Straight Drive';
+    let backliftPos: THREE.Vector3;
+    let downCtrlPos: THREE.Vector3;
+    let followCtrlPos: THREE.Vector3;
+    let followPos: THREE.Vector3;
+    let backliftEuler: THREE.Euler;
+    let impactEuler: THREE.Euler;
+    let followEuler: THREE.Euler;
+
+    if (defensive) {
+      name = 'Forward Block';
+      backliftPos = new THREE.Vector3(0.22 * offSign, 0.92, 0.42);
+      downCtrlPos = new THREE.Vector3(0.18 * offSign, 0.72, 0.25);
+      followCtrlPos = impactPos.clone().add(new THREE.Vector3(0, -0.02, -0.14));
+      followPos = impactPos.clone().add(new THREE.Vector3(0, 0.04, -0.22));
+      backliftEuler = new THREE.Euler(-0.55, -0.15 * offSign, 0.18 * offSign, 'YXZ');
+      impactEuler = new THREE.Euler(loftRad, yaw, 0.06 * offSign, 'YXZ');
+      followEuler = new THREE.Euler(-0.22, yaw, 0.06 * offSign, 'YXZ');
+    } else if (relOffDeg >= 52) {
+      // === SQUARE CUT / LATE CUT (Swipe Right → or Down-Right ↘) ===
+      // Bat lifts HIGH & BACK behind right shoulder, then slashes horizontally AROUND out to the right!
+      name = relOffDeg >= 105 ? 'Late Cut' : 'Square Cut';
+      const cutRoll = 1.28 * offSign; // Positive roll for RHB keeps handle IN near body & blade flat OUT to off side!
+      backliftPos = new THREE.Vector3(0.06 * offSign, 1.32, 0.62);
+      downCtrlPos = new THREE.Vector3(0.32 * offSign, 1.12, 0.42);
+      followCtrlPos = new THREE.Vector3(
+        impactPos.x + 0.56 * offSign,
+        impactPos.y + (loftShot ? 0.22 : -0.04),
+        impactPos.z + 0.12
+      );
+      followPos = new THREE.Vector3(
+        impactPos.x + 0.88 * offSign,
+        impactPos.y + (loftShot ? 0.48 : 0.06),
+        impactPos.z + 0.42
+      );
+
+      // Cocked high behind shoulder -> horizontal flashing cut -> whipped all the way around to the right/behind
+      backliftEuler = new THREE.Euler(-1.18, -0.35 * offSign, 0.82 * offSign, 'YXZ');
+      impactEuler = new THREE.Euler(loftRad, yaw, cutRoll, 'YXZ');
+      followEuler = new THREE.Euler(
+        loftRad + (loftShot ? 0.42 : 0.08),
+        yaw - 0.85 * offSign,
+        1.36 * offSign,
+        'YXZ'
+      );
+    } else if (relOffDeg <= -52) {
+      // === PULL SHOT / HOOK / LEG GLANCE (Swipe Left ← or Down-Left ↙) ===
+      // Bat cocks HIGH on off/back shoulder, then whips horizontally RIGHT-TO-LEFT across the body and up over left shoulder!
+      name = relOffDeg <= -105 ? 'Fine Hook' : 'Pull Shot';
+      const pullRoll = -1.28 * offSign; // Keeps handle near right side & whips blade horizontally out to leg side!
+      backliftPos = new THREE.Vector3(0.56 * offSign, 1.28, 0.48);
+      downCtrlPos = new THREE.Vector3(0.38 * offSign, 1.04, 0.18);
+      followCtrlPos = new THREE.Vector3(
+        impactPos.x - 0.56 * offSign,
+        impactPos.y + 0.16,
+        impactPos.z - 0.1
+      );
+      followPos = new THREE.Vector3(
+        impactPos.x - 0.92 * offSign,
+        Math.max(1.14, impactPos.y + 0.42),
+        impactPos.z + 0.34
+      );
+
+      backliftEuler = new THREE.Euler(-0.98, -0.45 * offSign, -0.95 * offSign, 'YXZ');
+      impactEuler = new THREE.Euler(loftRad, yaw, pullRoll, 'YXZ');
+      followEuler = new THREE.Euler(
+        loftRad + 0.38,
+        yaw + 0.92 * offSign,
+        -1.38 * offSign,
+        'YXZ'
+      );
     } else {
-      roll = -Math.sin(shotAzimuth) * 0.16;
+      // === VERTICAL BAT DRIVES: COVER DRIVE (↗), STRAIGHT DRIVE (↑), ON DRIVE (↖) ===
+      // Classic high vertical backlift -> flowing pendulum arc -> high-elbow check-drive finish pose!
+      if (relOffDeg > 18) name = loftShot ? 'Lofted Cover' : 'Cover Drive';
+      else if (relOffDeg < -18) name = loftShot ? 'Lofted On-Drive' : 'On Drive';
+      else name = loftShot ? 'Lofted Straight Six' : 'Straight Drive';
+
+      backliftPos = new THREE.Vector3(0.32 * offSign, loftShot ? 1.08 : 1.26, 0.66);
+      // Curved pendulum downswing drops smoothly behind the popping crease
+      downCtrlPos = new THREE.Vector3(
+        THREE.MathUtils.lerp(backliftPos.x, impactPos.x, 0.5),
+        Math.min(impactPos.y + 0.25, 0.72),
+        0.34
+      );
+      followCtrlPos = new THREE.Vector3(
+        impactPos.x + dirX * 0.46,
+        impactPos.y + (loftShot ? 0.38 : 0.18),
+        impactPos.z + dirZ * 0.46
+      );
+      followPos = new THREE.Vector3(
+        impactPos.x + dirX * 0.84,
+        loftShot ? 1.54 : 1.32,
+        impactPos.z + dirZ * 0.84
+      );
+
+      const driveRoll = -Math.sin(shotAzimuth) * 0.18;
+      // High vertical backlift pointing back toward slips -> vertical face at impact -> high skyward check-drive!
+      backliftEuler = new THREE.Euler(-1.26, -0.22 * offSign, 0.14 * offSign, 'YXZ');
+      impactEuler = new THREE.Euler(loftRad, yaw, driveRoll, 'YXZ');
+      followEuler = new THREE.Euler(
+        loftShot ? 1.38 : 1.12,
+        yaw * 1.12,
+        driveRoll * 1.1,
+        'YXZ'
+      );
     }
 
-    // Loft: Normal Left-Click swipe stays crisp & flat along the turf (races for 4s, no accidental dollies!);
-    // Right-Click drag or Shift+drag intentionally lofts the ball for a big SIX!
-    const isPowerLoft = loftShot;
-    const baseLoftDeg = isPowerLoft ? 27 : 0;
-    const loftRad = THREE.MathUtils.degToRad(
-      THREE.MathUtils.clamp(baseLoftDeg + this.config.loftBiasDeg, -4, 38)
-    );
-
-    // Backlift starts opposite the shot direction & follows cleanly through along (dirX, dirZ)
-    const startPos = new THREE.Vector3(
-      impactPos.x - dirX * 0.42 + 0.22 * offSign,
-      Math.max(0.82, impactPos.y + 0.24),
-      impactPos.z - dirZ * 0.46
-    );
-    const followPos = new THREE.Vector3(
-      impactPos.x + dirX * 0.72,
-      impactPos.y + (isPowerLoft ? 0.48 : 0.10),
-      impactPos.z + dirZ * 0.72
-    );
-
-    const speedKph =
-      THREE.MathUtils.clamp((pxPerSec / 820) * this.config.batSpeedKph, 72, 128) *
-      timingPowerScale *
-      (isPowerLoft ? 1.18 : 1.0);
-
-    this.activeSwing = {
-      duration: swingDuration,
+    return {
+      name,
+      duration,
       elapsed: 0,
+      backliftT,
       impactT,
-      startPos,
+      followT,
+      entryPos,
+      backliftPos,
+      downCtrlPos,
       impactPos,
+      followCtrlPos,
       followPos,
-      startEuler: new THREE.Euler(-0.32, yaw * 0.55 - 0.2 * offSign, roll * 0.4, 'YXZ'),
-      impactEuler: new THREE.Euler(loftRad, yaw, roll, 'YXZ'),
-      followEuler: new THREE.Euler(loftRad + 0.18, yaw * 1.08, roll * 1.05, 'YXZ'),
-      peakSpeedMps: speedKph / 3.6,
-      source: 'mouse',
+      entryEuler,
+      backliftEuler,
+      impactEuler,
+      followEuler,
+      peakSpeedMps: speedMps,
+      source,
     };
   }
 
@@ -326,7 +452,6 @@ export class DevSwingInput {
    */
   public triggerPreset(preset: ShotPresetId, activeBall: ActiveDelivery | null): void {
     if (activeBall && !activeBall.hitByBat) {
-      // Queue it to trigger dynamically when ball reaches the exact impact lead window
       this.scheduledPreset = { preset, fireAtElapsed: 0 };
       return;
     }
@@ -336,88 +461,86 @@ export class DevSwingInput {
   private launchPresetNow(preset: ShotPresetId, activeBall: ActiveDelivery | null): void {
     const offSign = this.config.handedness === 'RHB' ? 1 : -1;
     const baseSpeedMps = this.config.batSpeedKph / 3.6;
-    const loftBias = THREE.MathUtils.degToRad(this.config.loftBiasDeg);
+    const leadToImpactSec = 0.155;
 
-    // Predict exact ball crossing point at z = 0 using current post-bounce kinematics
     let contactX = 0.0;
-    let contactY = 0.52;
+    let contactY = 0.56;
     if (activeBall && activeBall.vel.z > 1) {
       const tToCrease = Math.max(0, Math.min(0.28, (0 - activeBall.pos.z) / activeBall.vel.z));
-      contactX = THREE.MathUtils.clamp(activeBall.pos.x + activeBall.vel.x * tToCrease, -0.65, 0.65);
-      const predY = activeBall.pos.y + activeBall.vel.y * tToCrease - 0.5 * 9.81 * tToCrease * tToCrease;
-      contactY = THREE.MathUtils.clamp(predY, 0.16, 1.18);
+      contactX = THREE.MathUtils.clamp(activeBall.pos.x + activeBall.vel.x * tToCrease, -0.98, 0.98);
+      const predY =
+        activeBall.pos.y + activeBall.vel.y * tToCrease - 0.5 * 9.81 * tToCrease * tToCrease;
+      contactY = THREE.MathUtils.clamp(predY, 0.14, 1.28);
     }
 
-    let yaw = 0;
-    let pitch = 0.08 + loftBias;
-    let roll = 0;
+    let azDeg = 0;
+    let loftShot = false;
+    let defensive = false;
     let speedScale = 1.0;
-    let xOffsetForEdge = 0;
+    let xEdgeOffset = 0;
 
     switch (preset) {
       case 'straight_drive':
-        yaw = 0.0;
-        pitch = 0.06 + loftBias;
-        speedScale = 0.98;
+        azDeg = 0;
+        speedScale = 1.0;
         break;
       case 'cover_drive':
-        yaw = -0.48 * offSign;
-        pitch = 0.07 + loftBias;
-        roll = -0.12 * offSign;
-        speedScale = 1.04;
+        azDeg = 38 * offSign;
+        speedScale = 1.05;
         break;
       case 'pull_shot':
-        yaw = 0.72 * offSign;
-        pitch = 0.16 + loftBias;
-        roll = 0.85 * offSign;
+        azDeg = -85 * offSign;
         speedScale = 1.12;
         break;
       case 'leg_glance':
-        yaw = 0.54 * offSign;
-        pitch = 0.05 + loftBias;
-        roll = 0.16 * offSign;
-        speedScale = 0.82;
+        azDeg = -112 * offSign;
+        speedScale = 0.85;
         break;
       case 'lofted_six':
-        yaw = -0.16 * offSign;
-        pitch = 0.44 + loftBias;
+        azDeg = 14 * offSign;
+        loftShot = true;
         speedScale = 1.24;
         break;
       case 'defensive_block':
-        yaw = 0.04 * offSign;
-        pitch = -0.14;
+        azDeg = 0;
+        defensive = true;
         speedScale = 0.34;
         break;
       case 'outside_edge':
-        yaw = -0.28 * offSign;
-        pitch = 0.08;
-        xOffsetForEdge = -0.043 * offSign;
+        azDeg = 22 * offSign;
+        xEdgeOffset = -0.068 * offSign;
         speedScale = 0.72;
         break;
     }
 
-    const impactPos = new THREE.Vector3(contactX + xOffsetForEdge, contactY, 0.0);
-    const startPos = new THREE.Vector3(0.42 * offSign, 0.96, 0.54);
-    const followDir = new THREE.Vector3(-Math.sin(yaw), 0.35 + Math.max(0, pitch), -Math.cos(yaw)).normalize();
-    const followPos = impactPos.clone().addScaledVector(followDir, 0.72);
-
-    this.activeSwing = {
-      duration: 0.34,
-      elapsed: 0,
-      impactT: 0.45,
-      startPos,
-      impactPos,
-      followPos,
-      startEuler: new THREE.Euler(-0.78, -0.35 * offSign, -0.22 * offSign, 'YXZ'),
-      impactEuler: new THREE.Euler(pitch, yaw, roll, 'YXZ'),
-      followEuler: new THREE.Euler(pitch + 0.88, yaw * 1.15, roll * 1.1, 'YXZ'),
-      peakSpeedMps: baseSpeedMps * speedScale,
+    this.activeSwing = this.buildChoreographedSwing({
+      shotAzimuth: THREE.MathUtils.degToRad(azDeg),
+      impactPos: new THREE.Vector3(contactX + xEdgeOffset, contactY, 0.0),
+      leadToImpactSec,
+      loftShot,
+      speedMps: baseSpeedMps * speedScale,
       source: 'preset',
-    };
+      defensive,
+    });
   }
 
   public clearScheduled(): void {
     this.scheduledPreset = null;
+  }
+
+  private evalQuadBezier(
+    out: THREE.Vector3,
+    p0: THREE.Vector3,
+    p1: THREE.Vector3,
+    p2: THREE.Vector3,
+    t: number
+  ): void {
+    const inv = 1 - t;
+    out.set(
+      inv * inv * p0.x + 2 * inv * t * p1.x + t * t * p2.x,
+      inv * inv * p0.y + 2 * inv * t * p1.y + t * t * p2.y,
+      inv * inv * p0.z + 2 * inv * t * p1.z + t * t * p2.z
+    );
   }
 
   /**
@@ -430,8 +553,13 @@ export class DevSwingInput {
     this.prevQuat.copy(this.curQuat);
 
     // Trigger scheduled preset dynamically using real-time ball distance to crease!
-    if (this.scheduledPreset && activeBall && !activeBall.hitByBat && activeBall.elapsedSinceRelease > 0.01) {
-      const impactLeadSec = 0.34 * 0.45; // 0.153s downswing to impact
+    if (
+      this.scheduledPreset &&
+      activeBall &&
+      !activeBall.hitByBat &&
+      activeBall.elapsedSinceRelease > 0.01
+    ) {
+      const impactLeadSec = 0.155;
       const targetZ = 0.0 + (this.config.timingOffsetMs / 1000) * activeBall.vel.z;
       const timeToTarget = (targetZ - activeBall.pos.z) / Math.max(2, activeBall.vel.z);
       if (timeToTarget <= impactLeadSec) {
@@ -450,18 +578,19 @@ export class DevSwingInput {
       const u = Math.min(1, s.elapsed / s.duration);
 
       // Live hand-eye tracking during downswing so post-bounce turn/bounce is met cleanly in Sim mode
-      if (
-        u < s.impactT &&
-        activeBall &&
-        !activeBall.hitByBat &&
-        activeBall.vel.z > 1
-      ) {
+      if (u < s.impactT && activeBall && !activeBall.hitByBat && activeBall.vel.z > 1) {
         const remTime = Math.max(0, (s.impactT - u) * s.duration);
         const tToCrease = (s.impactPos.z - activeBall.pos.z) / activeBall.vel.z;
         if (s.source === 'preset' || (tToCrease >= -0.06 && tToCrease <= 0.36)) {
-          const predX = THREE.MathUtils.clamp(activeBall.pos.x + activeBall.vel.x * remTime, -0.98, 0.98);
+          const predX = THREE.MathUtils.clamp(
+            activeBall.pos.x + activeBall.vel.x * remTime,
+            -0.98,
+            0.98
+          );
           const predY = THREE.MathUtils.clamp(
-            activeBall.pos.y + activeBall.vel.y * remTime - 0.5 * 9.81 * remTime * remTime,
+            activeBall.pos.y +
+              activeBall.vel.y * remTime -
+              0.5 * 9.81 * remTime * remTime,
             0.14,
             1.28
           );
@@ -470,28 +599,39 @@ export class DevSwingInput {
         }
       }
 
-      const qStart = new THREE.Quaternion().setFromEuler(s.startEuler);
+      const qEntry = new THREE.Quaternion().setFromEuler(s.entryEuler);
+      const qBacklift = new THREE.Quaternion().setFromEuler(s.backliftEuler);
       const qImpact = new THREE.Quaternion().setFromEuler(s.impactEuler);
       const qFollow = new THREE.Quaternion().setFromEuler(s.followEuler);
 
-      if (u <= s.impactT) {
-        // Accelerating downswing into impact
-        const localT = u / s.impactT;
-        const ease = localT * localT; // Quadratic acceleration into the ball
-        this.curPos.lerpVectors(s.startPos, s.impactPos, ease);
-        this.curQuat.slerpQuaternions(qStart, qImpact, ease);
-      } else {
-        // Smooth follow-through deceleration
-        const localT = (u - s.impactT) / (1 - s.impactT);
-        const ease = 1 - Math.pow(1 - localT, 2);
-        this.curPos.lerpVectors(s.impactPos, s.followPos, ease);
+      if (u <= s.backliftT) {
+        // Stage 1: Crisp shot-specific backlift (e.g. high behind shoulder for Square Cut)
+        const lt = u / Math.max(0.001, s.backliftT);
+        const ease = 1 - Math.pow(1 - lt, 2);
+        this.curPos.lerpVectors(s.entryPos, s.backliftPos, ease);
+        this.curQuat.slerpQuaternions(qEntry, qBacklift, ease);
+      } else if (u <= s.impactT) {
+        // Stage 2: Curved accelerating Bezier strike arc into impact!
+        const lt = (u - s.backliftT) / Math.max(0.001, s.impactT - s.backliftT);
+        const ease = lt * lt;
+        this.evalQuadBezier(this.curPos, s.backliftPos, s.downCtrlPos, s.impactPos, ease);
+        this.curQuat.slerpQuaternions(qBacklift, qImpact, ease);
+      } else if (u <= s.followT) {
+        // Stage 3: Curved sweeping follow-through out to finish pose!
+        const lt = (u - s.impactT) / Math.max(0.001, s.followT - s.impactT);
+        const ease = 1 - Math.pow(1 - lt, 2);
+        this.evalQuadBezier(this.curPos, s.impactPos, s.followCtrlPos, s.followPos, ease);
         this.curQuat.slerpQuaternions(qImpact, qFollow, ease);
+      } else {
+        // Stage 4: Dramatic brief pose hold at the end of the cut / pull / cover drive!
+        this.curPos.copy(s.followPos);
+        this.curQuat.copy(qFollow);
       }
 
       // Compute velocity scaled smoothly to match desired peak bat speed around impact
       this.vel.copy(this.curPos).sub(this.prevPos).divideScalar(safeDt);
-      const bell = Math.exp(-Math.pow((u - s.impactT) / 0.18, 2));
-      const desiredSpeed = s.peakSpeedMps * (0.35 + 0.65 * bell);
+      const bell = Math.exp(-Math.pow((u - s.impactT) / 0.14, 2));
+      const desiredSpeed = u > s.followT ? 0.2 : s.peakSpeedMps * (0.3 + 0.7 * bell);
       if (this.vel.lengthSq() > 0.001) {
         this.vel.setLength(desiredSpeed);
       }
