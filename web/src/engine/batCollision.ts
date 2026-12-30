@@ -108,11 +108,6 @@ export function resolveBatBallCollision(
   const localNormal = new THREE.Vector3(edgeDeflectX, 0, -1).normalize();
   _worldNormal.copy(localNormal).applyQuaternion(batQuat).normalize();
 
-  // Make sure normal points generally toward incoming ball / outfield if bat swung cleanly
-  if (_worldNormal.dot(ball.vel) > 0 && contactZone !== 'outside_edge' && contactZone !== 'inside_edge') {
-    _worldNormal.negate();
-  }
-
   // Velocity of the exact contact point on the bat: v_pt = v_cm + omega x r
   _rArm.copy(_localContact).applyQuaternion(batQuat);
   _batPointVel.crossVectors(batAngVel, _rArm).add(batVel);
@@ -123,7 +118,7 @@ export function resolveBatBallCollision(
   _relVel.copy(ball.vel).sub(_batPointVel);
   const vDotN = _relVel.dot(_worldNormal);
 
-  // Impulse response along face normal + tangential carry from bat swing
+  // Impulse response along face normal + directional carry from bat swing
   const exitVel = new THREE.Vector3();
   if (contactZone === 'outside_edge' || contactZone === 'inside_edge') {
     // Realistic cricket nick: keeps part of incoming pace toward slips/keeper or fine leg!
@@ -132,29 +127,32 @@ export function resolveBatBallCollision(
     exitVel.x += (contactZone === 'outside_edge' ? 1 : -1) * (ball.handedness === 'RHB' ? 6.5 : -6.5);
     exitVel.y = Math.max(2.2, exitVel.y + 2.8);
   } else {
-    // Clean bat-face strike!
-    const bounceImpulse = -(1 + restitution) * Math.min(0, vDotN);
-    exitVel.copy(ball.vel).addScaledVector(_worldNormal, bounceImpulse);
+    // Clean cricket stroke: combine incoming ball pace (COR) + bat head momentum directed cleanly along bat face normal!
+    // Works naturally for straight drives (0°), cover/on drives (±45°), square cuts/pulls (±90°), and late cuts/glances (±130°)!
+    const incomingSpeed = ball.vel.length();
+    const zoneFactor = contactZone === 'middle' ? 1.0 : 0.74;
+    const targetExitSpeed = THREE.MathUtils.clamp(
+      (batSpeedMps * 1.18 + incomingSpeed * restitution * 0.72) * zoneFactor,
+      10,
+      43
+    );
 
-    // Transfer directional swing energy from bat velocity (scaled by sweet-spot quality)
-    const energyTransfer = contactZone === 'middle' ? 0.92 : 0.65;
-    exitVel.addScaledVector(_batPointVel, energyTransfer);
+    const batDir =
+      batSpeedMps > 1.0 ? _batPointVel.clone().normalize() : _worldNormal.clone();
+    // Weight bat face normal heavily (78%) + bat swing path (22%) so bat angle controls exact 360° shot placement
+    const shotDir = _worldNormal
+      .clone()
+      .multiplyScalar(0.78)
+      .addScaledVector(batDir, 0.22)
+      .normalize();
 
-    // Ensure cleanly middled swings always propel forward away from the batter rather than weakly backward
-    if (batSpeedMps > 6 && exitVel.length() < batSpeedMps * 1.15) {
-      const targetSpeed = Math.min(44, batSpeedMps * (contactZone === 'middle' ? 1.55 : 1.15) + 6);
-      const outDir = _worldNormal
-        .clone()
-        .multiplyScalar(0.65)
-        .add(_batPointVel.clone().normalize().multiplyScalar(0.35))
-        .normalize();
-      exitVel.copy(outDir).multiplyScalar(targetSpeed);
+    // Ensure shots don't dive immediately into the turf unless intentionally blocked downward
+    if (shotDir.y < 0.04 && batSpeedMps > 10) {
+      shotDir.y = 0.08;
+      shotDir.normalize();
     }
 
-    // Clamp unrealistic supersonic spikes
-    if (exitVel.length() > 46) {
-      exitVel.setLength(46);
-    }
+    exitVel.copy(shotDir).multiplyScalar(targetExitSpeed);
   }
 
   // Push ball cleanly outside blade thickness so it cannot re-collide

@@ -239,7 +239,7 @@ export class MatchEngine {
 
         // 3. Past the wicketkeeper -> Dot ball or Wide
         if (ball.pos.z > 5.4) {
-          const isWide = Math.abs(ball.pos.x) > 0.88;
+          const isWide = Math.abs(ball.pos.x) > 0.96;
           if (isWide) {
             this.concludeBall('wide', 1, false, 'WIDE', '+1 Extra run', 'slate', ball);
           } else {

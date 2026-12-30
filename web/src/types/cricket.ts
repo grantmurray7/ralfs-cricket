@@ -10,7 +10,7 @@ export type BowlingStyle =
   | 'leg_spin'
   | 'mixed';
 
-export type BowlingLine = 'auto' | 'off' | 'middle' | 'leg';
+export type BowlingLine = 'auto' | 'wide_off' | 'off' | 'middle' | 'leg' | 'wide_leg';
 export type BowlingLength = 'auto' | 'yorker' | 'full' | 'good' | 'short';
 export type BowlingPace = 'slow' | 'medium' | 'fast';
 

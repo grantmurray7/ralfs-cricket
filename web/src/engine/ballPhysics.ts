@@ -54,13 +54,27 @@ export function createDelivery(
   const style: Exclude<BowlingStyle, 'mixed'> =
     config.style === 'mixed' ? pickRandom(styles) : config.style;
 
-  const lines: Exclude<BowlingLine, 'auto'>[] = ['off', 'middle', 'leg'];
+  const autoLinePool: Exclude<BowlingLine, 'auto'>[] = [
+    'wide_off',
+    'wide_off',
+    'off',
+    'middle',
+    'leg',
+    'wide_leg',
+    'wide_leg',
+  ];
   const line: Exclude<BowlingLine, 'auto'> =
-    config.line === 'auto' ? pickRandom(lines) : config.line;
+    config.line === 'auto' ? pickRandom(autoLinePool) : config.line;
 
   const lengths: Exclude<BowlingLength, 'auto'>[] = ['yorker', 'full', 'good', 'short'];
+  // Pair wide off/leg balls more often with short/good length so they sit up nicely for cuts & pulls!
+  const wideLengths: Exclude<BowlingLength, 'auto'>[] = ['short', 'short', 'good', 'full'];
   const length: Exclude<BowlingLength, 'auto'> =
-    config.length === 'auto' ? pickRandom(lengths) : config.length;
+    config.length === 'auto'
+      ? line === 'wide_off' || line === 'wide_leg'
+        ? pickRandom(wideLengths)
+        : pickRandom(lengths)
+      : config.length;
 
   // Pace envelope (spinners bowl slower naturally unless user cranks speed up)
   let baseSpeedKph = config.speedKph;
@@ -85,18 +99,21 @@ export function createDelivery(
     yorker: [-0.85, -0.15],
     full: [-3.4, -2.0],
     good: [-6.4, -4.4],
-    short: [-9.2, -7.2],
+    short: [-9.6, -7.4],
   };
   const [zMin, zMax] = lengthZMap[length];
   const bounceZ = THREE.MathUtils.lerp(zMin, zMax, Math.random());
 
-  // Target lateral X at crease
-  const lineXMap: Record<Exclude<BowlingLine, 'auto'>, number> = {
-    off: 0.24 * offSign,
-    middle: 0.0,
-    leg: -0.22 * offSign,
+  // Target lateral X at crease (wide channels give true room to play square cuts & pulls!)
+  const lineXRangeMap: Record<Exclude<BowlingLine, 'auto'>, [number, number]> = {
+    wide_off: [0.54, 0.82],
+    off: [0.24, 0.42],
+    middle: [-0.08, 0.08],
+    leg: [-0.40, -0.22],
+    wide_leg: [-0.74, -0.46],
   };
-  const targetCreaseX = lineXMap[line] + (Math.random() - 0.5) * 0.09;
+  const [xMin, xMax] = lineXRangeMap[line];
+  const targetCreaseX = THREE.MathUtils.lerp(xMin, xMax, Math.random()) * offSign;
 
   // Compute swing in air and seam/spin turn off the pitch
   let swingAccelX = 0;
@@ -218,7 +235,8 @@ export function stepBallPhysics(
 
       // Pitch restitution + spin/seam lateral deviation!
       const isSpinner = ball.style === 'off_spin' || ball.style === 'leg_spin';
-      const restitution = isSpinner ? 0.62 : 0.56;
+      const isShort = ball.length === 'short';
+      const restitution = isShort ? 0.68 : isSpinner ? 0.62 : 0.56;
       ball.vel.y = Math.abs(ball.vel.y) * restitution;
       ball.vel.z *= isSpinner ? 0.84 : 0.91;
       ball.vel.x += ball.seamKickX;

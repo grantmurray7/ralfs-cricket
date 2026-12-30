@@ -167,7 +167,7 @@ export class BroadcastHud {
         </div>
 
         <div class="guide-pill" id="guide-bar">
-          Click <strong>Bowl</strong> (or Space), then <strong>drag/swipe in shot direction</strong> when the meter hits <strong>SWING NOW</strong>
+          Swipe <strong>↑</strong> Straight • <strong>→</strong> Cut Off • <strong>←</strong> Pull Leg • <strong>↗↖</strong> Corners • <strong>Shift/Right-drag</strong> Loft
         </div>
 
         <div class="action-bar hud-interactive">
@@ -387,7 +387,7 @@ export class BroadcastHud {
     const metaEl = this.root.querySelector('#delivery-meta')!;
     if (s.lastDeliveryInfo) {
       const d = s.lastDeliveryInfo;
-      metaEl.textContent = `${d.style.replace('_', ' ').toUpperCase()} • ${d.speedKph} km/h • ${d.length.toUpperCase()} / ${d.line.toUpperCase()}`;
+      metaEl.textContent = `${d.style.replace('_', ' ').toUpperCase()} • ${d.speedKph} km/h • ${d.length.toUpperCase()} / ${d.line.replace('_', ' ').toUpperCase()}`;
     }
 
     // Bowl button label
@@ -476,7 +476,14 @@ export class BroadcastHud {
         { id: 'off_spin', label: 'Off-Spin' },
         { id: 'leg_spin', label: 'Leg-Spin' },
       ];
-      const lines: BowlingLine[] = ['auto', 'off', 'middle', 'leg'];
+      const lines: { id: BowlingLine; label: string }[] = [
+        { id: 'auto', label: 'Auto' },
+        { id: 'wide_off', label: 'Wide Off' },
+        { id: 'off', label: 'Off' },
+        { id: 'middle', label: 'Middle' },
+        { id: 'leg', label: 'Leg' },
+        { id: 'wide_leg', label: 'Wide Leg' },
+      ];
       const lengths: BowlingLength[] = ['auto', 'yorker', 'full', 'good', 'short'];
 
       body.innerHTML = `
@@ -502,11 +509,11 @@ export class BroadcastHud {
 
         <div class="control-group">
           <div class="control-label">Line</div>
-          <div class="seg-grid cols-4">
+          <div class="seg-grid">
             ${lines
               .map(
                 (l) =>
-                  `<button class="seg-btn ${b.line === l ? 'active' : ''}" data-line="${l}">${l.toUpperCase()}</button>`
+                  `<button class="seg-btn ${b.line === l.id ? 'active' : ''}" data-line="${l.id}">${l.label}</button>`
               )
               .join('')}
           </div>
