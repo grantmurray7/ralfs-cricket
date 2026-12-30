@@ -58,7 +58,7 @@ function bootstrap(): void {
   const devConfig: DevSwingConfig = {
     timingOffsetMs: 0,
     batSpeedKph: 85,
-    loftBiasDeg: 4,
+    loftBiasDeg: 0,
     showMarkersDebug: false,
     showTrajectory: true,
     handedness: 'RHB',

@@ -261,10 +261,9 @@ export class DevSwingInput {
         );
 
         const timingErr = Math.abs(tToCrease - 0.14);
-        timingPowerScale = THREE.MathUtils.clamp(1.12 - timingErr * 1.35, 0.65, 1.08);
-        const edgeShift = timingErr > 0.15 ? Math.sign(tToCrease - 0.14) * 0.025 : 0;
+        timingPowerScale = THREE.MathUtils.clamp(1.12 - timingErr * 1.25, 0.72, 1.08);
 
-        impactPos.set(predX + edgeShift, predY, predZ);
+        impactPos.set(predX, predY, predZ);
       }
     }
 
@@ -276,35 +275,35 @@ export class DevSwingInput {
     let roll = 0;
     if (absAzDeg > 58) {
       const crossFactor = Math.min(1, (absAzDeg - 58) / 40);
-      roll = -Math.sign(shotAzimuth) * 0.92 * crossFactor;
+      roll = -Math.sign(shotAzimuth) * 0.85 * crossFactor;
     } else {
-      roll = -Math.sin(shotAzimuth) * 0.18;
+      roll = -Math.sin(shotAzimuth) * 0.16;
     }
 
-    // Loft: Normal swipe = crisp turf shot (8°-14° -> races for 4s!);
-    // Right-click / Shift+swipe OR super fast power flick (>1450 px/s) = lofted big hit (26°-32° -> 6s!)
-    const isPowerLoft = loftShot || pxPerSec > 1550;
-    const baseLoftDeg = isPowerLoft ? 28 : 10;
+    // Loft: Normal Left-Click swipe stays crisp & flat along the turf (races for 4s, no accidental dollies!);
+    // Right-Click drag or Shift+drag intentionally lofts the ball for a big SIX!
+    const isPowerLoft = loftShot;
+    const baseLoftDeg = isPowerLoft ? 27 : 0;
     const loftRad = THREE.MathUtils.degToRad(
-      THREE.MathUtils.clamp(baseLoftDeg + this.config.loftBiasDeg, 2, 42)
+      THREE.MathUtils.clamp(baseLoftDeg + this.config.loftBiasDeg, -4, 38)
     );
 
     // Backlift starts opposite the shot direction & follows cleanly through along (dirX, dirZ)
     const startPos = new THREE.Vector3(
       impactPos.x - dirX * 0.42 + 0.22 * offSign,
-      Math.max(0.85, impactPos.y + 0.28),
+      Math.max(0.82, impactPos.y + 0.24),
       impactPos.z - dirZ * 0.46
     );
     const followPos = new THREE.Vector3(
       impactPos.x + dirX * 0.72,
-      impactPos.y + (isPowerLoft ? 0.52 : 0.18),
+      impactPos.y + (isPowerLoft ? 0.48 : 0.10),
       impactPos.z + dirZ * 0.72
     );
 
     const speedKph =
-      THREE.MathUtils.clamp((pxPerSec / 850) * this.config.batSpeedKph, 68, 128) *
+      THREE.MathUtils.clamp((pxPerSec / 820) * this.config.batSpeedKph, 72, 128) *
       timingPowerScale *
-      (isPowerLoft ? 1.12 : 1.0);
+      (isPowerLoft ? 1.18 : 1.0);
 
     this.activeSwing = {
       duration: swingDuration,
@@ -313,9 +312,9 @@ export class DevSwingInput {
       startPos,
       impactPos,
       followPos,
-      startEuler: new THREE.Euler(-0.68, yaw * 0.45 - 0.25 * offSign, roll * 0.4, 'YXZ'),
+      startEuler: new THREE.Euler(-0.32, yaw * 0.55 - 0.2 * offSign, roll * 0.4, 'YXZ'),
       impactEuler: new THREE.Euler(loftRad, yaw, roll, 'YXZ'),
-      followEuler: new THREE.Euler(loftRad + 0.65, yaw * 1.12, roll * 1.1, 'YXZ'),
+      followEuler: new THREE.Euler(loftRad + 0.18, yaw * 1.08, roll * 1.05, 'YXZ'),
       peakSpeedMps: speedKph / 3.6,
       source: 'mouse',
     };

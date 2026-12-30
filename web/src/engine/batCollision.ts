@@ -81,27 +81,27 @@ export function resolveBatBallCollision(
 
   if (!collided) return null;
 
-  // Determine contact zone on the blade face
+  // Determine contact zone on the blade face (only outer 14% rim is a true edge)
   const absX = Math.abs(_localContact.x);
   let contactZone: ContactZone = 'middle';
-  let restitution = 0.62; // Classic sweet-spot English willow COR
+  let restitution = 0.66; // Classic sweet-spot English willow COR
   let edgeDeflectX = 0;
 
-  if (absX > BAT_SPEC.bladeWidthM * 0.39) {
+  if (absX > halfW * 0.86) {
     // Outside vs inside edge depends on handedness
     const isOffEdge = ball.handedness === 'RHB' ? _localContact.x > 0 : _localContact.x < 0;
     contactZone = isOffEdge ? 'outside_edge' : 'inside_edge';
     restitution = 0.28;
-    edgeDeflectX = Math.sign(_localContact.x) * 0.65;
-  } else if (_localContact.y < -0.075) {
+    edgeDeflectX = Math.sign(_localContact.x) * 0.55;
+  } else if (_localContact.y < -0.09) {
     contactZone = 'toe';
-    restitution = 0.42;
-  } else if (_localContact.y > 0.145) {
+    restitution = 0.48;
+  } else if (_localContact.y > 0.165) {
     contactZone = 'high';
-    restitution = 0.44;
+    restitution = 0.50;
   } else {
     contactZone = 'middle';
-    restitution = 0.66;
+    restitution = 0.68;
   }
 
   // Bat striking face normal in local frame is -Z (tilted slightly on edges)
@@ -146,9 +146,9 @@ export function resolveBatBallCollision(
       .addScaledVector(batDir, 0.22)
       .normalize();
 
-    // Ensure shots don't dive immediately into the turf unless intentionally blocked downward
-    if (shotDir.y < 0.04 && batSpeedMps > 10) {
-      shotDir.y = 0.08;
+    // Keep ground shots skimming cleanly onto the turf well in front of infielders
+    if (shotDir.y < -0.04 && batSpeedMps > 10) {
+      shotDir.y = 0.01;
       shotDir.normalize();
     }
 
