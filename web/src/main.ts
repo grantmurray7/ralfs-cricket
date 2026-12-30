@@ -45,13 +45,13 @@ function bootstrap(): void {
   const cameraRig = new CameraRig(camera);
   const sound = new SoundEngine();
 
-  // 3. Mutable Configurations
+  // 3. Mutable Configurations (friendly 92 km/h starter medium pace; crank up to 148 in Bowl tab)
   const bowlingConfig: BowlingConfig = {
     style: 'mixed',
     pace: 'medium',
     line: 'auto',
     length: 'auto',
-    speedKph: 118,
+    speedKph: 92,
     autoBowl: false,
   };
 
@@ -260,6 +260,24 @@ function bootstrap(): void {
     } else {
       ballVisuals.updateBall(fallbackBallPos, zeroSpin, dt, false, false);
     }
+
+    // Update live top-center Timing Meter so the batter knows exactly when to swing
+    const approaching =
+      match.state.phase === 'in_flight' &&
+      match.activeBall !== null &&
+      !match.activeBall.hitByBat;
+    if (approaching && match.activeBall) {
+      const ballZ = match.activeBall.pos.z;
+      const progress = THREE.MathUtils.clamp((ballZ - -17.68) / (1.5 - -17.68), 0, 1);
+      // Green "SWING NOW!" zone corresponds to ~0.34s..0.05s before crease arrival
+      const inSweet = progress >= 0.56 && progress <= 0.84;
+      hud.updateTimingMeter(true, progress, inSweet);
+    } else {
+      hud.updateTimingMeter(false, 0, false);
+    }
+
+    // Show quick onboarding guide only before the first couple deliveries
+    hud.setGuideVisible(match.state.phase === 'ready' && match.state.ballsBowled < 3);
 
     // Update TV camera rig
     cameraRig.update(

@@ -30,8 +30,8 @@ export interface HudCallbacks {
 type DrawerTab = 'match' | 'bowl' | 'swing' | 'tracker';
 
 export class BroadcastHud {
-  private drawerOpen = true;
-  private activeTab: DrawerTab = 'swing';
+  private drawerOpen = false;
+  private activeTab: DrawerTab = 'match';
   private muted = false;
   private cameraMode: CameraMode = 'batter';
 
@@ -43,6 +43,10 @@ export class BroadcastHud {
   // Cached DOM references for fast zero-flicker updates
   private swipeCanvas!: HTMLCanvasElement;
   private swipeCtx!: CanvasRenderingContext2D;
+  private timingWrap!: HTMLElement;
+  private timingCursor!: HTMLElement;
+  private timingLabel!: HTMLElement;
+  private guideBar!: HTMLElement;
 
   private readonly root: HTMLElement;
   private readonly cb: HudCallbacks;
@@ -76,7 +80,7 @@ export class BroadcastHud {
             <div class="brand-crest">RC</div>
             <div>
               <h1 class="brand-title">Ralf's Cricket</h1>
-              <div class="brand-sub" id="delivery-meta">Living Room 240Hz Sim • Ready</div>
+              <div class="brand-sub" id="delivery-meta">Living Room Sim • Ready</div>
             </div>
           </div>
 
@@ -100,14 +104,29 @@ export class BroadcastHud {
           </div>
         </div>
 
+        <div class="timing-gauge-wrap" id="timing-wrap" aria-hidden="true">
+          <div class="timing-gauge-title" id="timing-label">GET READY</div>
+          <div class="timing-track">
+            <div class="timing-zone early"></div>
+            <div class="timing-zone perfect"></div>
+            <div class="timing-zone late"></div>
+            <div class="timing-cursor" id="timing-cursor"></div>
+          </div>
+          <div class="timing-ticks">
+            <span>EARLY</span>
+            <span class="sweet">SWING NOW</span>
+            <span>LATE</span>
+          </div>
+        </div>
+
         <div class="top-right-controls hud-interactive">
           <div class="status-chip" id="tracker-pill" title="Python OpenCV Tracker Bridge">
             <span class="status-dot sim" id="tracker-dot"></span>
-            <span id="tracker-pill-text">Sim Input</span>
+            <span id="tracker-pill-text">Mouse / Sim</span>
           </div>
           <button class="hud-btn" id="btn-cam" title="Switch Camera View (V)">Cam: Batter</button>
           <button class="hud-btn" id="btn-mute" title="Toggle Audio">Sound On</button>
-          <button class="hud-btn active" id="btn-drawer" title="Toggle Coach & Sim Controls (Tab)">Controls</button>
+          <button class="hud-btn" id="btn-drawer" title="Open Settings, Bowling & Wagon Wheel (Tab)">Controls</button>
         </div>
       </header>
 
@@ -118,11 +137,11 @@ export class BroadcastHud {
         </div>
       </div>
 
-      <aside class="sim-drawer hud-interactive" id="sim-drawer" aria-label="Simulator Controls">
+      <aside class="sim-drawer collapsed hud-interactive" id="sim-drawer" aria-label="Simulator Controls">
         <div class="drawer-tabs">
-          <button class="drawer-tab" data-tab="match">Match</button>
+          <button class="drawer-tab active" data-tab="match">Match</button>
           <button class="drawer-tab" data-tab="bowl">Bowl</button>
-          <button class="drawer-tab active" data-tab="swing">Swing</button>
+          <button class="drawer-tab" data-tab="swing">Swing</button>
           <button class="drawer-tab" data-tab="tracker">Tracker</button>
         </div>
         <div class="drawer-body" id="drawer-body"></div>
@@ -147,6 +166,10 @@ export class BroadcastHud {
           </div>
         </div>
 
+        <div class="guide-pill" id="guide-bar">
+          Click <strong>Bowl</strong> (or Space), then <strong>drag/swipe in shot direction</strong> when the meter hits <strong>SWING NOW</strong>
+        </div>
+
         <div class="action-bar hud-interactive">
           <button class="hud-btn primary" id="btn-bowl">Bowl Ball (Space)</button>
           <button class="hud-btn" id="btn-reset">New Innings</button>
@@ -156,6 +179,10 @@ export class BroadcastHud {
 
     this.swipeCanvas = this.root.querySelector('#swipe-overlay') as HTMLCanvasElement;
     this.swipeCtx = this.swipeCanvas.getContext('2d')!;
+    this.timingWrap = this.root.querySelector('#timing-wrap') as HTMLElement;
+    this.timingCursor = this.root.querySelector('#timing-cursor') as HTMLElement;
+    this.timingLabel = this.root.querySelector('#timing-label') as HTMLElement;
+    this.guideBar = this.root.querySelector('#guide-bar') as HTMLElement;
     this.resizeSwipeCanvas();
     window.addEventListener('resize', () => this.resizeSwipeCanvas());
 
@@ -219,6 +246,30 @@ export class BroadcastHud {
     ctx.closePath();
     ctx.fill();
     ctx.restore();
+  }
+
+  /**
+   * Drives the live top-center Timing Meter during ball approach.
+   * progress: 0.0 (just released) -> 0.72 (sweet spot "SWING NOW") -> 1.0 (past stumps).
+   */
+  public updateTimingMeter(active: boolean, progress: number, inSweetSpot: boolean): void {
+    this.timingWrap.classList.toggle('visible', active);
+    this.timingWrap.classList.toggle('sweet-now', active && inSweetSpot);
+    if (!active) return;
+
+    const pct = Math.max(0, Math.min(100, progress * 100));
+    this.timingCursor.style.left = `${pct.toFixed(1)}%`;
+    if (inSweetSpot) {
+      this.timingLabel.textContent = 'SWING NOW!';
+    } else if (progress < 0.56) {
+      this.timingLabel.textContent = 'WATCH THE BALL...';
+    } else {
+      this.timingLabel.textContent = 'LATE';
+    }
+  }
+
+  public setGuideVisible(visible: boolean): void {
+    this.guideBar.classList.toggle('hidden', !visible);
   }
 
   public cycleCamera(): void {

@@ -51,6 +51,7 @@ export class DevSwingInput {
 
   // Mouse swipe tracking state
   private isDragging = false;
+  private dragSwingFired = false;
   private dragStart = new THREE.Vector2();
   private dragCurrent = new THREE.Vector2();
   private dragStartTime = 0;
@@ -109,6 +110,7 @@ export class DevSwingInput {
     this.viewportEl.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       this.isDragging = true;
+      this.dragSwingFired = false;
       this.dragStart.set(e.clientX, e.clientY);
       this.dragCurrent.set(e.clientX, e.clientY);
       this.dragStartTime = performance.now();
@@ -126,6 +128,18 @@ export class DevSwingInput {
         this.dragCurrent.x,
         this.dragCurrent.y
       );
+
+      // Fire the swing LIVE as soon as the player swipes >= 36px — zero release lag!
+      if (!this.dragSwingFired) {
+        const dx = e.clientX - this.dragStart.x;
+        const dy = e.clientY - this.dragStart.y;
+        const distPx = Math.hypot(dx, dy);
+        if (distPx >= 36) {
+          this.dragSwingFired = true;
+          const durSec = Math.max(0.035, (performance.now() - this.dragStartTime) / 1000);
+          this.triggerMouseSwing(dx, dy, distPx / durSec, this.latestBall);
+        }
+      }
     });
 
     const endDrag = (e: PointerEvent) => {
@@ -138,13 +152,20 @@ export class DevSwingInput {
       }
       this.onSwipeVisual?.(false, 0, 0, 0, 0);
 
-      const dx = e.clientX - this.dragStart.x;
-      const dy = e.clientY - this.dragStart.y;
-      const distPx = Math.hypot(dx, dy);
-      const durSec = Math.max(0.06, (performance.now() - this.dragStartTime) / 1000);
-
-      if (distPx > 18) {
-        this.triggerMouseSwing(dx, dy, distPx / durSec, this.latestBall);
+      // If user clicked/tapped or did a short flick without hitting the 36px threshold, swing immediately!
+      if (!this.dragSwingFired) {
+        const dx = e.clientX - this.dragStart.x;
+        const dy = e.clientY - this.dragStart.y;
+        const distPx = Math.hypot(dx, dy);
+        if (distPx > 12) {
+          const durSec = Math.max(0.05, (performance.now() - this.dragStartTime) / 1000);
+          this.triggerMouseSwing(dx, dy, distPx / durSec, this.latestBall);
+        } else {
+          // Tap-to-swing: aim horizontally & vertically based on where you clicked on screen
+          const screenNormX = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
+          const screenNormUp = (0.62 - e.clientY / Math.max(1, window.innerHeight)) * 2;
+          this.triggerMouseSwing(screenNormX * 180, -screenNormUp * 150, 950, this.latestBall);
+        }
       }
     };
 
@@ -153,10 +174,10 @@ export class DevSwingInput {
   }
 
   /**
-   * Maps a 2D mouse/touch swipe on screen directly into a realistic 3D cricket bat arc!
-   * - Horizontal drag (+dx = right/+X, -dx = left/-X) sets shot yaw angle
-   * - Upward drag (-dy) adds loft & steeper upward bat-face angle; downward (+dy) keeps it on the carpet
-   * - Swipe velocity maps to bat head speed
+   * Maps a 2D mouse/touch swipe on screen directly into a snappy, responsive 3D cricket bat swing!
+   * - Horizontal drag (+dx = off/right, -dx = leg/left) aims the shot direction
+   * - Upward drag (-dy) adds loft (hit sixes!); downward (+dy) keeps it along the carpet (fours!)
+   * - Timing against the approaching ball naturally governs sweet-spot vs early/late contact!
    */
   public triggerMouseSwing(
     dxPx: number,
@@ -166,50 +187,77 @@ export class DevSwingInput {
   ): void {
     const offSign = this.config.handedness === 'RHB' ? 1 : -1;
 
-    // Normalize swipe vector
-    const normX = THREE.MathUtils.clamp(dxPx / 240, -1, 1);
-    const normUp = THREE.MathUtils.clamp(-dyPx / 220, -0.5, 1.0);
+    // Normalize swipe vector (amplified so comfortable short drags give full shot control)
+    const normX = THREE.MathUtils.clamp(dxPx / 110, -1, 1);
+    const normUp = THREE.MathUtils.clamp(-dyPx / 105, -0.45, 1.0);
 
-    // Target bat sweet-spot contact point (auto-tracks ball X/Y subtly if a ball is close)
-    const targetX = activeBall
-      ? THREE.MathUtils.clamp(activeBall.pos.x, -0.55, 0.55)
-      : normX * 0.25;
-    const targetY = activeBall
-      ? THREE.MathUtils.clamp(activeBall.pos.y, 0.2, 1.15)
-      : 0.58 + normUp * 0.18;
-    const impactPos = new THREE.Vector3(targetX, targetY, -0.05);
+    // Check if ball is within the playable hitting window (~0.34s early to ~0.04s past crease)
+    let impactPos = new THREE.Vector3(normX * 0.25, 0.56 + normUp * 0.14, 0.0);
+    let swingDuration = 0.28;
+    let impactT = 0.34; // ~95ms crisp downswing!
+    let timingPowerScale = 1.0;
+
+    if (activeBall && !activeBall.hitByBat && activeBall.vel.z > 1) {
+      const tToCrease = (0 - activeBall.pos.z) / activeBall.vel.z;
+      if (tToCrease >= -0.05 && tToCrease <= 0.36) {
+        // Player swung inside the playable timing window!
+        // Match impact timing cleanly while preserving natural early/perfect/late quality:
+        const leadSec = THREE.MathUtils.clamp(tToCrease, 0.045, 0.26);
+        swingDuration = Math.max(0.24, leadSec / 0.38);
+        impactT = leadSec / swingDuration;
+
+        // Predict exact ball crossing point at impact
+        const predX = THREE.MathUtils.clamp(
+          activeBall.pos.x + activeBall.vel.x * leadSec,
+          -0.75,
+          0.75
+        );
+        const predY = THREE.MathUtils.clamp(
+          activeBall.pos.y + activeBall.vel.y * leadSec - 0.5 * 9.81 * leadSec * leadSec,
+          0.14,
+          1.22
+        );
+        const predZ = THREE.MathUtils.clamp(activeBall.pos.z + activeBall.vel.z * leadSec, -0.35, 0.65);
+
+        // Reward timing close to ideal (~0.08s..0.20s lead) with full sweet-spot middle!
+        const timingErr = Math.abs(tToCrease - 0.14);
+        timingPowerScale = THREE.MathUtils.clamp(1.12 - timingErr * 1.4, 0.62, 1.08);
+        // Slightly off-timed swings shift contact subtly toward edge/toe for authentic feel
+        const edgeShift = timingErr > 0.14 ? Math.sign(tToCrease - 0.14) * 0.028 : 0;
+
+        impactPos.set(predX + edgeShift, predY, predZ);
+      }
+    }
 
     const startPos = new THREE.Vector3(
-      0.46 * offSign - normX * 0.15,
-      0.95,
-      0.55
+      0.44 * offSign - normX * 0.12,
+      0.92,
+      0.52
     );
     const followPos = new THREE.Vector3(
-      impactPos.x + normX * 0.65,
-      0.88 + Math.max(0, normUp) * 0.45,
-      -0.68
+      impactPos.x + normX * 0.7,
+      0.86 + Math.max(0, normUp) * 0.48,
+      impactPos.z - 0.68
     );
 
     // Bat face yaw points toward shot direction (-normX rotates -Z face normal toward +X/-X)
-    const yaw = -normX * 0.72;
+    const yaw = -normX * 0.74;
     const loftRad = THREE.MathUtils.degToRad(
-      THREE.MathUtils.clamp(normUp * 28 + this.config.loftBiasDeg, -8, 42)
+      THREE.MathUtils.clamp(normUp * 32 + this.config.loftBiasDeg, -6, 44)
     );
 
-    const speedKph = THREE.MathUtils.clamp(
-      (pxPerSec / 1400) * this.config.batSpeedKph,
-      48,
-      128
-    );
+    const speedKph =
+      THREE.MathUtils.clamp((pxPerSec / 950) * this.config.batSpeedKph, 62, 128) *
+      timingPowerScale;
 
     this.activeSwing = {
-      duration: 0.34,
+      duration: swingDuration,
       elapsed: 0,
-      impactT: 0.46,
+      impactT,
       startPos,
       impactPos,
       followPos,
-      startEuler: new THREE.Euler(-0.75, -0.3 * offSign, -0.25 * offSign, 'YXZ'),
+      startEuler: new THREE.Euler(-0.72, -0.3 * offSign, -0.22 * offSign, 'YXZ'),
       impactEuler: new THREE.Euler(loftRad, yaw, -normX * 0.18, 'YXZ'),
       followEuler: new THREE.Euler(0.95, yaw * 1.15, -normX * 0.35, 'YXZ'),
       peakSpeedMps: speedKph / 3.6,
@@ -346,23 +394,25 @@ export class DevSwingInput {
       s.elapsed += safeDt;
       const u = Math.min(1, s.elapsed / s.duration);
 
-      // Subtle live hand-eye tracking during downswing for preset shots so post-bounce turn/bounce is met cleanly
+      // Live hand-eye tracking during downswing so post-bounce turn/bounce is met cleanly in Sim mode
       if (
-        s.source === 'preset' &&
         u < s.impactT &&
         activeBall &&
         !activeBall.hitByBat &&
         activeBall.vel.z > 1
       ) {
         const remTime = Math.max(0, (s.impactT - u) * s.duration);
-        const predX = THREE.MathUtils.clamp(activeBall.pos.x + activeBall.vel.x * remTime, -0.65, 0.65);
-        const predY = THREE.MathUtils.clamp(
-          activeBall.pos.y + activeBall.vel.y * remTime - 0.5 * 9.81 * remTime * remTime,
-          0.16,
-          1.15
-        );
-        s.impactPos.x = THREE.MathUtils.lerp(s.impactPos.x, predX, 0.35);
-        s.impactPos.y = THREE.MathUtils.lerp(s.impactPos.y, predY, 0.35);
+        const tToCrease = (s.impactPos.z - activeBall.pos.z) / activeBall.vel.z;
+        if (s.source === 'preset' || (tToCrease >= -0.05 && tToCrease <= 0.32)) {
+          const predX = THREE.MathUtils.clamp(activeBall.pos.x + activeBall.vel.x * remTime, -0.75, 0.75);
+          const predY = THREE.MathUtils.clamp(
+            activeBall.pos.y + activeBall.vel.y * remTime - 0.5 * 9.81 * remTime * remTime,
+            0.14,
+            1.2
+          );
+          s.impactPos.x = THREE.MathUtils.lerp(s.impactPos.x, predX, 0.45);
+          s.impactPos.y = THREE.MathUtils.lerp(s.impactPos.y, predY, 0.45);
+        }
       }
 
       const qStart = new THREE.Quaternion().setFromEuler(s.startEuler);

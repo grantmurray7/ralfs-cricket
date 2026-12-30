@@ -44,18 +44,19 @@ export function resolveBatBallCollision(
 
   // Blade AABB in bat-local coordinates:
   // Sweet spot is at y = 0; toe at y = -0.13, shoulder at y = +0.27
-  const halfW = BAT_SPEC.bladeWidthM * 0.5 + 0.012; // small forgiveness for living room play
-  const minY = -BAT_SPEC.sweetSpotFromToeM;
-  const maxY = BAT_SPEC.bladeLengthM - BAT_SPEC.sweetSpotFromToeM;
-  const halfT = BAT_SPEC.bladeThicknessM * 0.5;
+  const halfW = BAT_SPEC.bladeWidthM * 0.5 + 0.025; // natural sweet-spot forgiveness
+  const minY = -BAT_SPEC.sweetSpotFromToeM - 0.03;
+  const maxY = BAT_SPEC.bladeLengthM - BAT_SPEC.sweetSpotFromToeM + 0.03;
+  // Account for opposing bat+ball travel across a single 1/240s tick so fast swings never tunnel!
+  const halfT = BAT_SPEC.bladeThicknessM * 0.5 + 0.055;
 
-  // Sample 5 points along the swept segment [prev -> cur] to prevent tunneling at 150km/h!
-  const hitRadius = BALL_RADIUS_M * 1.18;
+  // Sample 8 points along the swept segment [prev -> cur] to prevent tunneling at 150km/h!
+  const hitRadius = BALL_RADIUS_M * 1.25;
   let collided = false;
   let hitLocalPoint = _localCur;
 
-  for (let i = 0; i <= 4; i++) {
-    const t = i / 4;
+  for (let i = 0; i <= 8; i++) {
+    const t = i / 8;
     const sx = THREE.MathUtils.lerp(_localPrev.x, _localCur.x, t);
     const sy = THREE.MathUtils.lerp(_localPrev.y, _localCur.y, t);
     const sz = THREE.MathUtils.lerp(_localPrev.z, _localCur.z, t);

@@ -268,22 +268,119 @@ body,
   letter-spacing: 0.02em;
 }
 
-/* Swipe Hint Pill */
-.swipe-hint {
+/* Live Top-Center Timing Meter (completely clear of the pitch & bat) */
+.timing-gauge-wrap {
   position: fixed;
+  top: 20px;
   left: 50%;
-  bottom: 126px;
-  transform: translateX(-50%);
-  background: rgba(11, 23, 19, 0.72);
+  transform: translateX(-50%) translateY(-8px);
+  width: min(340px, 42vw);
+  padding: 10px 14px 9px;
+  border-radius: var(--radius-md);
+  background: var(--surface-glass);
+  backdrop-filter: blur(14px);
   border: 1px solid var(--border-subtle);
-  backdrop-filter: blur(10px);
-  padding: 6px 14px;
-  border-radius: 999px;
-  font-size: 12px;
-  color: var(--ivory-muted);
-  letter-spacing: 0.02em;
+  box-shadow: var(--shadow-hud);
+  opacity: 0;
   pointer-events: none;
-  transition: opacity 0.25s ease;
+  transition: opacity 0.16s ease, transform 0.16s ease, border-color 0.12s ease;
+}
+
+.timing-gauge-wrap.visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.timing-gauge-wrap.sweet-now {
+  border-color: #4ce08a;
+  box-shadow: 0 0 26px rgba(76, 224, 138, 0.35), var(--shadow-hud);
+}
+
+.timing-gauge-title {
+  text-align: center;
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--ivory);
+  margin-bottom: 7px;
+}
+
+.timing-gauge-wrap.sweet-now .timing-gauge-title {
+  color: #6df0a8;
+}
+
+.timing-track {
+  position: relative;
+  height: 12px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.timing-zone.early {
+  width: 56%;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.08), rgba(232, 185, 73, 0.34));
+}
+
+.timing-zone.perfect {
+  width: 28%;
+  background: linear-gradient(90deg, #27a861, #55ed97, #27a861);
+}
+
+.timing-zone.late {
+  width: 16%;
+  background: rgba(217, 67, 67, 0.45);
+}
+
+.timing-cursor {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 6px;
+  border-radius: 3px;
+  background: #ffffff;
+  box-shadow: 0 0 10px #ffffff;
+  transform: translateX(-50%);
+  left: 0%;
+}
+
+.timing-ticks {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--ivory-muted);
+}
+
+.timing-ticks .sweet {
+  color: #6df0a8;
+}
+
+/* Minimal Guide Pill (hides automatically during delivery so pitch is 100% clear) */
+.guide-pill {
+  background: rgba(11, 23, 19, 0.78);
+  border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(12px);
+  padding: 9px 15px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  color: var(--ivory-muted);
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+.guide-pill strong {
+  color: var(--ivory);
+  font-weight: 600;
+}
+
+.guide-pill.hidden {
+  opacity: 0;
 }
 
 /* Bottom TV Broadcast Scorebug */
