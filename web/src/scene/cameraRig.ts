@@ -58,13 +58,13 @@ export class CameraRig {
         );
         this.desiredLook.set(ballPos.x, Math.max(0.6, ballPos.y * 0.75), ballPos.z);
       } else {
-        // Crisp crease-eye living room perspective so the user sees bat + pitch + bowler clearly
-        this.desiredPos.set(0.0, 1.62, 2.95);
+        // Crisp crease-eye living room perspective framing the full bat, pitch, and bowler
+        this.desiredPos.set(0.0, 1.72, 3.65);
         const trackBall = phase === 'in_flight';
         this.desiredLook.set(
-          trackBall ? ballPos.x * 0.35 : 0.0,
-          trackBall ? THREE.MathUtils.clamp(ballPos.y * 0.55 + 0.35, 0.45, 1.4) : 1.05,
-          trackBall ? Math.min(-2.5, ballPos.z * 0.65 - 4.0) : -14.5
+          trackBall ? ballPos.x * 0.3 : 0.0,
+          trackBall ? THREE.MathUtils.clamp(ballPos.y * 0.45 + 0.42, 0.45, 1.25) : 0.88,
+          trackBall ? Math.min(-2.0, ballPos.z * 0.65 - 3.5) : -12.0
         );
       }
     }

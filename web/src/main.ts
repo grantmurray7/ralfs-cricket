@@ -90,8 +90,9 @@ function bootstrap(): void {
   const tracker = new TrackerClient((status) => {
     hud?.updateTracker(status);
   });
-  // Attempt quiet background connection to local Python tracker (stays in Sim mode if offline)
-  tracker.connect('ws://localhost:8765');
+  if (localStorage.getItem('ralfs_tracker_autoconnect') === '1') {
+    tracker.connect('ws://localhost:8765');
+  }
 
   const devInput = new DevSwingInput(container, devConfig, (active, x0, y0, x1, y1) => {
     hud?.drawSwipeVector(active, x0, y0, x1, y1);
@@ -157,7 +158,10 @@ function bootstrap(): void {
         }
         devInput.triggerPreset(preset, match.activeBall);
       },
-      onConnectTracker: (url) => tracker.connect(url),
+      onConnectTracker: (url) => {
+        localStorage.setItem('ralfs_tracker_autoconnect', '1');
+        tracker.connect(url);
+      },
       onCalibrateTracker: () => tracker.calibrateZero(),
       onTriggerRemoteSimSwing: () => tracker.triggerRemoteSyntheticSwing('cover_drive'),
     }

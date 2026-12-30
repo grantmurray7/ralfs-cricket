@@ -9,7 +9,7 @@ export function renderWagonWheelSvg(shots: ShotRecord[]): string {
   const size = 248;
   const cx = size / 2;
   const cy = size / 2;
-  const radius = 104;
+  const radius = 88;
   const scale = radius / BOUNDARY_RADIUS_M;
 
   const lines = shots

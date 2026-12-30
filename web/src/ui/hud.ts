@@ -71,11 +71,32 @@ export class BroadcastHud {
       <canvas id="swipe-overlay"></canvas>
 
       <header class="top-bar">
-        <div class="brand-cluster hud-interactive">
-          <div class="brand-crest">RC</div>
-          <div>
-            <h1 class="brand-title">Ralf's Cricket</h1>
-            <div class="brand-sub" id="delivery-meta">Living Room 240Hz Sim • Ready</div>
+        <div class="top-left-stack">
+          <div class="brand-cluster hud-interactive">
+            <div class="brand-crest">RC</div>
+            <div>
+              <h1 class="brand-title">Ralf's Cricket</h1>
+              <div class="brand-sub" id="delivery-meta">Living Room 240Hz Sim • Ready</div>
+            </div>
+          </div>
+
+          <div class="telemetry-strip hud-interactive" id="tele-strip">
+            <div class="tele-metric">
+              <div class="tele-label">Bat</div>
+              <div class="tele-value" id="tele-bat">--</div>
+            </div>
+            <div class="tele-metric">
+              <div class="tele-label">Exit</div>
+              <div class="tele-value gold" id="tele-exit">--</div>
+            </div>
+            <div class="tele-metric">
+              <div class="tele-label">Timing</div>
+              <div class="tele-value good" id="tele-timing">--</div>
+            </div>
+            <div class="tele-metric">
+              <div class="tele-label">Dist</div>
+              <div class="tele-value" id="tele-dist">--</div>
+            </div>
           </div>
         </div>
 
@@ -95,10 +116,6 @@ export class BroadcastHud {
           <div class="event-headline" id="event-headline"></div>
           <div class="event-subline" id="event-subline"></div>
         </div>
-      </div>
-
-      <div class="swipe-hint" id="swipe-hint">
-        Drag/flick mouse to swing • Keys 1–7 for preset shots • Space to bowl
       </div>
 
       <aside class="sim-drawer hud-interactive" id="sim-drawer" aria-label="Simulator Controls">
@@ -127,25 +144,6 @@ export class BroadcastHud {
               <div class="target-line" id="sb-target">Need 22 off 12 balls</div>
               <div class="over-balls" id="sb-over-balls"></div>
             </div>
-          </div>
-        </div>
-
-        <div class="telemetry-strip hud-interactive" id="tele-strip">
-          <div class="tele-metric">
-            <div class="tele-label">Bat Speed</div>
-            <div class="tele-value" id="tele-bat">--</div>
-          </div>
-          <div class="tele-metric">
-            <div class="tele-label">Exit Vel</div>
-            <div class="tele-value gold" id="tele-exit">--</div>
-          </div>
-          <div class="tele-metric">
-            <div class="tele-label">Timing</div>
-            <div class="tele-value good" id="tele-timing">--</div>
-          </div>
-          <div class="tele-metric">
-            <div class="tele-label">Distance</div>
-            <div class="tele-value" id="tele-dist">--</div>
           </div>
         </div>
 

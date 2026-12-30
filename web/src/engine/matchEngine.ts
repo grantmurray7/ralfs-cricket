@@ -40,6 +40,11 @@ export class MatchEngine {
   private inPlayElapsed = 0;
   private shotIdCounter = 1;
   private currentTelemetry: ImpactTelemetry | null = null;
+  private readonly prevBatPos = new THREE.Vector3();
+  private readonly prevBatQuat = new THREE.Quaternion();
+  private readonly subBatPos = new THREE.Vector3();
+  private readonly subBatQuat = new THREE.Quaternion();
+  private hasPrevBatPose = false;
 
   constructor(events: MatchEvents) {
     this.events = events;
@@ -125,7 +130,15 @@ export class MatchEngine {
     const safeDt = Math.min(dt, 0.05);
     this.phaseTimer += safeDt;
 
+    if (!this.hasPrevBatPose) {
+      this.prevBatPos.copy(batPos);
+      this.prevBatQuat.copy(batQuat);
+      this.hasPrevBatPose = true;
+    }
+
     if (this.state.phase === 'ready') {
+      this.prevBatPos.copy(batPos);
+      this.prevBatQuat.copy(batQuat);
       if (autoBowl && this.phaseTimer > 1.35) {
         this.startDelivery(bowlingConfig, handedness);
       }
@@ -133,6 +146,8 @@ export class MatchEngine {
     }
 
     if (this.state.phase === 'runup') {
+      this.prevBatPos.copy(batPos);
+      this.prevBatQuat.copy(batQuat);
       // Crisp 0.92s bowler run-up so living-room gameplay feels snappy & rhythmic
       this.runupProgress = Math.min(1.0, this.phaseTimer / 0.92);
       if (this.runupProgress >= 1.0) {
@@ -144,6 +159,8 @@ export class MatchEngine {
     }
 
     if (this.state.phase === 'result') {
+      this.prevBatPos.copy(batPos);
+      this.prevBatQuat.copy(batQuat);
       const waitTime = autoBowl ? 2.1 : 2.6;
       if (this.phaseTimer > waitTime) {
         if (this.state.matchStatus !== 'playing') {
@@ -160,10 +177,12 @@ export class MatchEngine {
     }
 
     if (this.state.phase === 'match_over') {
+      this.prevBatPos.copy(batPos);
+      this.prevBatQuat.copy(batQuat);
       return;
     }
 
-    // Active ball physics sub-stepping at 240Hz
+    // Active ball physics sub-stepping at 240Hz with interpolated bat sweep
     if (!this.activeBall) return;
 
     // Gentle bowler follow-through after release
@@ -172,8 +191,16 @@ export class MatchEngine {
     }
 
     this.accumulator += safeDt;
+    const totalSubsteps = Math.max(1, Math.floor(this.accumulator / FIXED_DT));
+    let substepIdx = 0;
+
     while (this.accumulator >= FIXED_DT) {
       this.accumulator -= FIXED_DT;
+      substepIdx++;
+      const alpha = substepIdx / totalSubsteps;
+      this.subBatPos.lerpVectors(this.prevBatPos, batPos, alpha);
+      this.subBatQuat.slerpQuaternions(this.prevBatQuat, batQuat, alpha);
+
       const ball = this.activeBall;
       if (!ball) break;
 
@@ -184,8 +211,14 @@ export class MatchEngine {
       }
 
       if (this.state.phase === 'in_flight') {
-        // 1. Check 3D bat-ball collision
-        const telemetry = resolveBatBallCollision(ball, batPos, batQuat, batVel, batAngVel);
+        // 1. Check 3D bat-ball collision against interpolated sub-step bat pose
+        const telemetry = resolveBatBallCollision(
+          ball,
+          this.subBatPos,
+          this.subBatQuat,
+          batVel,
+          batAngVel
+        );
         if (telemetry) {
           this.currentTelemetry = telemetry;
           this.state.lastTelemetry = telemetry;
@@ -325,6 +358,9 @@ export class MatchEngine {
         }
       }
     }
+
+    this.prevBatPos.copy(batPos);
+    this.prevBatQuat.copy(batQuat);
   }
 
   private checkStumpsHit(ball: ActiveDelivery): boolean {
