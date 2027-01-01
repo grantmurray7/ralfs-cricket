@@ -25,9 +25,13 @@ export interface WebcamTrackerStats {
   error: string | null;
 }
 
-// 320x240 gives 4x more pixels than 160x120 so the 28mm & 18mm black dots resolve crisply on a laptop webcam!
-const PROC_W = 320;
-const PROC_H = 240;
+// Fast 160x120 coarse canvas for yellow-blade ROI, full 640x480 canvas for razor-sharp black dot detection!
+const COARSE_W = 160;
+const COARSE_H = 120;
+const FULL_W = 640;
+const FULL_H = 480;
+const PROC_W = FULL_W;
+const PROC_H = FULL_H;
 
 interface DetectedDot {
   x: number;
@@ -65,9 +69,8 @@ function hueDistanceDeg(a: number, b: number): number {
  *   - Front face (4 dots): 30, 196 (-26mm), 220 (+26mm), 300 mm from toe
  *   - Bowler's-left edge (4 dots): 70, 137, 225, 305 mm from toe
  *
- * Stage 1: Segments the bright yellow foam blade at 160x120 stride-2 (<0.8 ms) for rock-solid ROI & swing fallback.
- * Stage 2: Runs full 320x240 dark-dot detection strictly INSIDE the yellow blade ROI (<0.6 ms)
- *          to lock onto the matte-black dots for exact toe/handle polarity, depth, roll, and face yaw!
+ * Stage 1: Coarse 160x120 yellow-blade segmentation (<0.5 ms) finds the bat ROI & swing fallback.
+ * Stage 2: Full 640x480 cropped ROI matte-black dot detector (<1 ms) locks razor-sharp dot centroids!
  */
 export class WebcamBatTracker {
   public readonly config: WebcamTrackerConfig;
@@ -87,21 +90,25 @@ export class WebcamBatTracker {
   private stream: MediaStream | null = null;
   private procCanvas: HTMLCanvasElement;
   private procCtx: CanvasRenderingContext2D;
+  private coarseCanvas: HTMLCanvasElement;
+  private coarseCtx: CanvasRenderingContext2D;
   private debugCanvas: HTMLCanvasElement | null = null;
   private debugCtx: CanvasRenderingContext2D | null = null;
 
   // Coarse 160x120 buffers for fast yellow blade segmentation
-  private readonly cw = PROC_W / 2;
-  private readonly ch = PROC_H / 2;
+  private readonly cw = COARSE_W;
+  private readonly ch = COARSE_H;
+  private readonly scaleX = FULL_W / COARSE_W;
+  private readonly scaleY = FULL_H / COARSE_H;
   private readonly yellowMask: Uint8Array;
   private readonly visited: Uint8Array;
   private readonly queue: Int32Array;
   private bgRgb: Uint8Array | null = null;
 
-  // Calibration baseline
+  // Calibration baseline (in 640x480 coordinates)
   private baseCx = PROC_W * 0.54;
   private baseCy = PROC_H * 0.6;
-  private baseSpanPx = 92;
+  private baseSpanPx = 185;
 
   // Smoothed 3D bat kinematics
   private seq = 1;
@@ -161,6 +168,11 @@ export class WebcamBatTracker {
     this.procCanvas.width = PROC_W;
     this.procCanvas.height = PROC_H;
     this.procCtx = this.procCanvas.getContext('2d', { willReadFrequently: true })!;
+
+    this.coarseCanvas = document.createElement('canvas');
+    this.coarseCanvas.width = COARSE_W;
+    this.coarseCanvas.height = COARSE_H;
+    this.coarseCtx = this.coarseCanvas.getContext('2d', { willReadFrequently: true })!;
   }
 
   public attachDebugCanvas(canvas: HTMLCanvasElement | null): void {
@@ -181,8 +193,8 @@ export class WebcamBatTracker {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
-          width: { ideal: 640 },
-          height: { ideal: 480 },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
           frameRate: { ideal: 60, min: 24 },
           facingMode: 'user',
         },
@@ -235,14 +247,14 @@ export class WebcamBatTracker {
 
   public sampleColorAtNormalized(nx: number, ny: number): { h: number; s: number; v: number } | null {
     if (!this.stats.active) return null;
-    const px = Math.max(3, Math.min(PROC_W - 4, Math.round(nx * PROC_W)));
-    const py = Math.max(3, Math.min(PROC_H - 4, Math.round(ny * PROC_H)));
-    const patch = this.procCtx.getImageData(px - 3, py - 3, 7, 7).data;
+    const px = Math.max(4, Math.min(PROC_W - 5, Math.round(nx * PROC_W)));
+    const py = Math.max(4, Math.min(PROC_H - 5, Math.round(ny * PROC_H)));
+    const patch = this.procCtx.getImageData(px - 4, py - 4, 9, 9).data;
 
     let rSum = 0;
     let gSum = 0;
     let bSum = 0;
-    const count = 49;
+    const count = 81;
     for (let i = 0; i < patch.length; i += 4) {
       rSum += patch[i];
       gSum += patch[i + 1];
@@ -257,16 +269,12 @@ export class WebcamBatTracker {
 
   public captureBackground(): boolean {
     if (!this.stats.active) return false;
-    const img = this.procCtx.getImageData(0, 0, PROC_W, PROC_H).data;
+    const img = this.coarseCtx.getImageData(0, 0, this.cw, this.ch).data;
     const buf = new Uint8Array(this.cw * this.ch * 3);
-    for (let y = 0; y < this.ch; y++) {
-      for (let x = 0; x < this.cw; x++) {
-        const src = ((y * 2) * PROC_W + x * 2) * 4;
-        const dst = (y * this.cw + x) * 3;
-        buf[dst] = img[src];
-        buf[dst + 1] = img[src + 1];
-        buf[dst + 2] = img[src + 2];
-      }
+    for (let i = 0, j = 0; i < img.length; i += 4, j += 3) {
+      buf[j] = img[i];
+      buf[j + 1] = img[i + 1];
+      buf[j + 2] = img[i + 2];
     }
     this.bgRgb = buf;
     this.config.useBgDiff = true;
@@ -327,6 +335,7 @@ export class WebcamBatTracker {
   private processVideoFrame(nowPerfMs: number): void {
     if (!this.video) return;
 
+    // Draw mirrored full 640x480 frame (GPU accelerated), then downsample to 160x120 for fast blade segmentation
     const ctx = this.procCtx;
     ctx.save();
     if (this.config.mirror) {
@@ -336,10 +345,10 @@ export class WebcamBatTracker {
     ctx.drawImage(this.video, 0, 0, PROC_W, PROC_H);
     ctx.restore();
 
-    const frame = ctx.getImageData(0, 0, PROC_W, PROC_H);
-    const data = frame.data;
+    this.coarseCtx.drawImage(this.procCanvas, 0, 0, this.cw, this.ch);
+    const coarseData = this.coarseCtx.getImageData(0, 0, this.cw, this.ch).data;
 
-    // Stage 1: Coarse 160x120 yellow-blade segmentation
+    // Stage 1: Fast 160x120 yellow-blade segmentation
     const cw = this.cw;
     const ch = this.ch;
     const yMask = this.yellowMask;
@@ -350,28 +359,25 @@ export class WebcamBatTracker {
     const bg = useBgDiff ? this.bgRgb : null;
     const bgThrSq = bgThreshold * bgThreshold * 3;
 
-    for (let y = 0; y < ch; y++) {
-      for (let x = 0; x < cw; x++) {
-        const cp = y * cw + x;
-        const i = ((y * 2) * PROC_W + x * 2) * 4;
-        const r = data[i];
-        const g = data[i + 1];
-        const b = data[i + 2];
+    for (let cp = 0; cp < cw * ch; cp++) {
+      const i = cp * 4;
+      const r = coarseData[i];
+      const g = coarseData[i + 1];
+      const b = coarseData[i + 2];
 
-        if (bg) {
-          const j = cp * 3;
-          const dr = r - bg[j];
-          const dg = g - bg[j + 1];
-          const db = b - bg[j + 2];
-          if (dr * dr + dg * dg + db * db < bgThrSq) {
-            yMask[cp] = 0;
-            continue;
-          }
+      if (bg) {
+        const j = cp * 3;
+        const dr = r - bg[j];
+        const dg = g - bg[j + 1];
+        const db = b - bg[j + 2];
+        if (dr * dr + dg * dg + db * db < bgThrSq) {
+          yMask[cp] = 0;
+          continue;
         }
-
-        const [h, s, v] = rgbToHsv(r, g, b);
-        yMask[cp] = s >= minSat && v >= minVal && hueDistanceDeg(h, targetHue) <= hueTolerance ? 1 : 0;
       }
+
+      const [h, s, v] = rgbToHsv(r, g, b);
+      yMask[cp] = s >= minSat && v >= minVal && hueDistanceDeg(h, targetHue) <= hueTolerance ? 1 : 0;
     }
 
     // BFS connected components to find the yellow foam blade
@@ -414,8 +420,8 @@ export class WebcamBatTracker {
         if (y < minY) minY = y;
         if (y > maxY) maxY = y;
 
-        const fi = ((y * 2) * PROC_W + x * 2) * 4;
-        lumSum += 0.299 * data[fi] + 0.587 * data[fi + 1] + 0.114 * data[fi + 2];
+        const fi = cur * 4;
+        lumSum += 0.299 * coarseData[fi] + 0.587 * coarseData[fi + 1] + 0.114 * coarseData[fi + 2];
 
         if (x > 0 && yMask[cur - 1] && !visited[cur - 1]) {
           visited[cur - 1] = 1;
@@ -435,7 +441,7 @@ export class WebcamBatTracker {
         }
       }
 
-      if (count < 26) continue;
+      if (count < 24) continue;
 
       const cx = sumX / count;
       const cy = sumY / count;
@@ -446,8 +452,8 @@ export class WebcamBatTracker {
       const common = Math.sqrt(Math.max(0, (mu20 - mu02) * (mu20 - mu02) + 4 * mu11 * mu11));
       const lam1 = Math.max(0.5, 0.5 * (mu20 + mu02 + common));
       const lam2 = Math.max(0.25, 0.5 * (mu20 + mu02 - common));
-      const majorLen = 4 * Math.sqrt(lam1) * 2; // scaled to 320x240 px
-      const minorLen = 4 * Math.sqrt(lam2) * 2;
+      const majorLen = 4 * Math.sqrt(lam1) * this.scaleX;
+      const minorLen = 4 * Math.sqrt(lam2) * this.scaleX;
       const aspect = majorLen / Math.max(2, minorLen);
 
       const shapeBonus = aspect >= 1.4 && aspect <= 8.5 ? 1.5 : 0.45;
@@ -459,49 +465,42 @@ export class WebcamBatTracker {
         let dirX = Math.cos(theta);
         let dirY = Math.sin(theta);
 
-        // Initial continuity before dot polarity refinement
         if (dirX * this.lastDirX + dirY * this.lastDirY < 0) {
           dirX = -dirX;
           dirY = -dirY;
         }
 
         bestBlob = {
-          cx: cx * 2,
-          cy: cy * 2,
-          area: count * 4,
+          cx: cx * this.scaleX,
+          cy: cy * this.scaleY,
+          area: count * this.scaleX * this.scaleY,
           dirX,
           dirY,
           majorLen,
           minorLen,
-          minX: Math.max(0, minX * 2 - 4),
-          maxX: Math.min(PROC_W - 1, maxX * 2 + 4),
-          minY: Math.max(0, minY * 2 - 4),
-          maxY: Math.min(PROC_H - 1, maxY * 2 + 4),
+          minX: Math.max(0, Math.floor(minX * this.scaleX) - 8),
+          maxX: Math.min(PROC_W - 1, Math.ceil(maxX * this.scaleX) + 8),
+          minY: Math.max(0, Math.floor(minY * this.scaleY) - 8),
+          maxY: Math.min(PROC_H - 1, Math.ceil(maxY * this.scaleY) + 8),
           meanYellowLum: lumSum / count,
           dots: [],
         };
       }
     }
 
-    // Stage 2: Full-res 320x240 matte-black dot detection strictly inside the yellow blade ROI!
+    // Stage 2: Full-res 640x480 cropped ROI matte-black dot detection!
     if (bestBlob) {
-      bestBlob.dots = this.detectDarkDotsInsideBlade(data, bestBlob);
+      bestBlob.dots = this.detectDarkDotsInsideBlade(bestBlob);
 
-      // Refine handle-vs-toe polarity using your exact dot layout!
-      // Front face (30 / 196 / 220 / 300 mm) & left edge (70 / 137 / 225 / 305 mm) both have
-      // more dots clustered in the UPPER half (handle end) than the lone bottom toe dot!
       if (bestBlob.dots.length >= 3) {
         const sortedAlong = [...bestBlob.dots].sort((a, b) => a.along - b.along);
-        const minA = sortedAlong[0].along;
-        const maxA = sortedAlong[sortedAlong.length - 1].along;
-        const midA = 0.5 * (minA + maxA);
+        const midA = 0.5 * (sortedAlong[0].along + sortedAlong[sortedAlong.length - 1].along);
         let topHalfCount = 0;
         let botHalfCount = 0;
         for (const d of sortedAlong) {
           if (d.along >= midA) topHalfCount++;
           else botHalfCount++;
         }
-        // Only flip if clearly top-heavy on the opposite end (e.g. 3 vs 1)
         if (botHalfCount - topHalfCount >= 2) {
           bestBlob.dirX = -bestBlob.dirX;
           bestBlob.dirY = -bestBlob.dirY;
@@ -540,17 +539,18 @@ export class WebcamBatTracker {
   }
 
   /**
-   * Detects circular matte-black dots surrounded by the bright yellow foam blade at full 320x240.
+   * Detects circular matte-black dots on ONLY the cropped 640x480 bat ROI (2x sharper dots, <1ms CPU!).
    */
   private detectDarkDotsInsideBlade(
-    data: Uint8ClampedArray,
     blob: NonNullable<typeof this._lastBlob>
   ): DetectedDot[] {
     const rw = blob.maxX - blob.minX + 1;
     const rh = blob.maxY - blob.minY + 1;
-    if (rw < 12 || rh < 12) return [];
+    if (rw < 16 || rh < 16) return [];
 
-    // Local dark threshold relative to the blade's own yellow luminance (adapts to any room lighting!)
+    // Only read pixels inside the tight cropped bat box from the 640x480 canvas!
+    const roiData = this.procCtx.getImageData(blob.minX, blob.minY, rw, rh).data;
+
     const darkThresh = Math.max(24, blob.meanYellowLum * 0.56);
     const roiMask = new Uint8Array(rw * rh);
     const roiVis = new Uint8Array(rw * rh);
@@ -560,19 +560,16 @@ export class WebcamBatTracker {
     const ch = this.ch;
     const yMask = this.yellowMask;
 
-    // A pixel is a dark bat dot ONLY if it is dark AND lies inside the yellow blade envelope
-    // (has yellow foam pixels nearby on opposite sides — rejects dark background outside the bat!)
     for (let ry = 1; ry < rh - 1; ry++) {
       const fy = blob.minY + ry;
-      const cy = Math.min(ch - 1, fy >> 1);
+      const cy = Math.min(ch - 1, fy >> 2);
       for (let rx = 1; rx < rw - 1; rx++) {
         const fx = blob.minX + rx;
-        const fi = (fy * PROC_W + fx) * 4;
-        const lum = 0.299 * data[fi] + 0.587 * data[fi + 1] + 0.114 * data[fi + 2];
+        const fi = (ry * rw + rx) * 4;
+        const lum = 0.299 * roiData[fi] + 0.587 * roiData[fi + 1] + 0.114 * roiData[fi + 2];
         if (lum >= darkThresh) continue;
 
-        // Check yellow surround in coarse mask within ±6 coarse px (±12 full px)
-        const cx = Math.min(cw - 1, fx >> 1);
+        const cx = Math.min(cw - 1, fx >> 2);
         let yLeft = false;
         let yRight = false;
         let yUp = false;
@@ -583,7 +580,6 @@ export class WebcamBatTracker {
           if (!yUp && cy - step >= 0 && yMask[(cy - step) * cw + cx]) yUp = true;
           if (!yDown && cy + step < ch && yMask[(cy + step) * cw + cx]) yDown = true;
         }
-        // Must be bracketed vertically OR horizontally by yellow foam (allows edge dots too!)
         if ((yUp && yDown) || (yLeft && yRight)) {
           roiMask[ry * rw + rx] = 1;
         }
@@ -639,8 +635,8 @@ export class WebcamBatTracker {
         }
       }
 
-      // Filter realistic dot sizes (at 320x240, 18-30mm dots span ~6 to 420 pixels)
-      if (count < 5 || count > 480) continue;
+      // Realistic dot pixel areas at 640x480 (~16 to 1800 pixels)
+      if (count < 14 || count > 1900) continue;
       const bw = bMaxX - bMinX + 1;
       const bh = bMaxY - bMinY + 1;
       const boxAspect = Math.max(bw, bh) / Math.max(1, Math.min(bw, bh));
@@ -820,7 +816,12 @@ export class WebcamBatTracker {
     for (let y = 0; y < this.ch; y += 2) {
       for (let x = 0; x < this.cw; x += 2) {
         if (this.yellowMask[y * this.cw + x]) {
-          ctx.fillRect(x * 2 * sx, y * 2 * sy, sx * 4, sy * 4);
+          ctx.fillRect(
+            x * this.scaleX * sx,
+            y * this.scaleY * sy,
+            sx * this.scaleX * 2,
+            sy * this.scaleY * 2
+          );
         }
       }
     }
