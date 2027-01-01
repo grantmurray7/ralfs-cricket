@@ -45,7 +45,9 @@ export class BroadcastHud {
     detected: false,
     fps: 0,
     blobArea: 0,
+    dotsFound: 0,
     angleDeg: 0,
+    yawDeg: 0,
     hasBackground: false,
     error: null,
   };
@@ -416,7 +418,10 @@ export class BroadcastHud {
 
     if (stats.detected) {
       this.webcamLockBadge.className = 'webcam-lock-badge locked';
-      this.webcamLockBadge.textContent = `LOCKED ${stats.fps || 30}Hz`;
+      this.webcamLockBadge.textContent =
+        stats.dotsFound > 0
+          ? `${stats.dotsFound} DOTS • ${stats.fps || 30}Hz`
+          : `BLADE • ${stats.fps || 30}Hz`;
     } else {
       this.webcamLockBadge.className = 'webcam-lock-badge';
       this.webcamLockBadge.textContent = 'SEARCHING';
@@ -437,7 +442,7 @@ export class BroadcastHud {
     } else if (this.webcamStats.active) {
       dot.className = this.webcamStats.detected ? 'status-dot live' : 'status-dot sim';
       txt.textContent = this.webcamStats.detected
-        ? `Webcam Bat ${this.webcamStats.fps || 30}Hz`
+        ? `Webcam (${this.webcamStats.dotsFound} dots • ${this.webcamStats.fps || 30}Hz)`
         : 'Webcam: Show Yellow Bat';
     } else {
       dot.className = 'status-dot sim';

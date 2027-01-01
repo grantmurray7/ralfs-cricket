@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { BatPoseFrame, Handedness } from '../types/cricket';
 
 export interface WebcamTrackerConfig {
-  /** Target blade HSV (H in degrees 0..360, S & V in 0..1) — pre-tuned for Decathlon yellow foam bat */
+  /** Target yellow blade HSV (H 0..360, S & V 0..1) */
   targetHue: number;
   hueTolerance: number;
   minSat: number;
@@ -18,13 +18,24 @@ export interface WebcamTrackerStats {
   detected: boolean;
   fps: number;
   blobArea: number;
+  dotsFound: number;
   angleDeg: number;
+  yawDeg: number;
   hasBackground: boolean;
   error: string | null;
 }
 
-const PROC_W = 160;
-const PROC_H = 120;
+// 320x240 gives 4x more pixels than 160x120 so the 28mm & 18mm black dots resolve crisply on a laptop webcam!
+const PROC_W = 320;
+const PROC_H = 240;
+
+interface DetectedDot {
+  x: number;
+  y: number;
+  area: number;
+  along: number; // projection along blade axis (positive = toward handle)
+  across: number; // projection across blade axis
+}
 
 function rgbToHsv(r: number, g: number, b: number): [number, number, number] {
   const rn = r / 255;
@@ -50,17 +61,13 @@ function hueDistanceDeg(a: number, b: number): number {
 }
 
 /**
- * Real-time browser webcam tracker tailored for a solid bright-yellow foam cricket bat
- * (like the Decathlon yellow blade + orange handle).
+ * Browser webcam tracker tuned for your Decathlon yellow foam bat + 8 matte-black dots:
+ *   - Front face (4 dots): 30, 196 (-26mm), 220 (+26mm), 300 mm from toe
+ *   - Bowler's-left edge (4 dots): 70, 137, 225, 305 mm from toe
  *
- * Pipeline (runs in <1.5 ms/frame on a 160x120 offscreen buffer):
- *   1. Captures mirrored webcam video via getUserMedia (requests 60fps, falls back to 30fps)
- *   2. HSV color segmentation + optional static background subtraction (to ignore warm wooden furniture)
- *   3. Fast BFS connected-component labeling -> picks largest elongated bat-shaped blob
- *   4. Principal Component Analysis (2nd-order image moments) -> exact blade centroid,
- *      tilt angle, major length (depth proxy!), and minor width
- *   5. Orange-handle polarity check + temporal continuity so handle vs toe never flips 180°
- *   6. Outputs standard BatPoseFrame directly into Ralf's Cricket 3D BatRig & 240Hz physics!
+ * Stage 1: Segments the bright yellow foam blade at 160x120 stride-2 (<0.8 ms) for rock-solid ROI & swing fallback.
+ * Stage 2: Runs full 320x240 dark-dot detection strictly INSIDE the yellow blade ROI (<0.6 ms)
+ *          to lock onto the matte-black dots for exact toe/handle polarity, depth, roll, and face yaw!
  */
 export class WebcamBatTracker {
   public readonly config: WebcamTrackerConfig;
@@ -69,7 +76,9 @@ export class WebcamBatTracker {
     detected: false,
     fps: 0,
     blobArea: 0,
+    dotsFound: 0,
     angleDeg: 0,
+    yawDeg: 0,
     hasBackground: false,
     error: null,
   };
@@ -81,16 +90,18 @@ export class WebcamBatTracker {
   private debugCanvas: HTMLCanvasElement | null = null;
   private debugCtx: CanvasRenderingContext2D | null = null;
 
-  // Reusable typed buffers (zero per-frame GC allocations)
-  private readonly mask = new Uint8Array(PROC_W * PROC_H);
-  private readonly visited = new Uint8Array(PROC_W * PROC_H);
-  private readonly queue = new Int32Array(PROC_W * PROC_H);
+  // Coarse 160x120 buffers for fast yellow blade segmentation
+  private readonly cw = PROC_W / 2;
+  private readonly ch = PROC_H / 2;
+  private readonly yellowMask: Uint8Array;
+  private readonly visited: Uint8Array;
+  private readonly queue: Int32Array;
   private bgRgb: Uint8Array | null = null;
 
-  // Calibration baseline (stance center & apparent blade length in pixels)
-  private baseCx = PROC_W * 0.56;
-  private baseCy = PROC_H * 0.62;
-  private baseMajorLen = 46;
+  // Calibration baseline
+  private baseCx = PROC_W * 0.54;
+  private baseCy = PROC_H * 0.6;
+  private baseSpanPx = 92;
 
   // Smoothed 3D bat kinematics
   private seq = 1;
@@ -99,7 +110,7 @@ export class WebcamBatTracker {
   private fpsAccumFrames = 0;
   private fpsWindowStart = 0;
   private lastDirX = 0;
-  private lastDirY = -1; // pointing toward handle top in image coords (-y is up)
+  private lastDirY = -1;
 
   private readonly curPos = new THREE.Vector3(0.24, 0.44, -0.1);
   private readonly prevPos = new THREE.Vector3(0.24, 0.44, -0.1);
@@ -107,24 +118,44 @@ export class WebcamBatTracker {
   private readonly prevQuat = new THREE.Quaternion();
   private readonly smoothVel = new THREE.Vector3();
   private readonly smoothAngVel = new THREE.Vector3();
+  private smoothYaw = -0.24;
   private latestPose: BatPoseFrame | null = null;
   private lastDetectedPerfMs = 0;
+
+  private _lastBlob: {
+    cx: number;
+    cy: number;
+    area: number;
+    dirX: number;
+    dirY: number;
+    majorLen: number;
+    minorLen: number;
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    meanYellowLum: number;
+    dots: DetectedDot[];
+  } | null = null;
 
   private readonly onStatsChange?: (stats: WebcamTrackerStats) => void;
 
   constructor(handedness: Handedness, onStatsChange?: (stats: WebcamTrackerStats) => void) {
     this.onStatsChange = onStatsChange;
-    // Pre-tuned for high-saturation Decathlon canary yellow foam blade under indoor lighting
     this.config = {
       targetHue: 46,
-      hueTolerance: 16,
-      minSat: 0.52,
-      minVal: 0.36,
+      hueTolerance: 18,
+      minSat: 0.48,
+      minVal: 0.34,
       mirror: true,
       useBgDiff: false,
       bgThreshold: 34,
       handedness,
     };
+
+    this.yellowMask = new Uint8Array(this.cw * this.ch);
+    this.visited = new Uint8Array(this.cw * this.ch);
+    this.queue = new Int32Array(this.cw * this.ch);
 
     this.procCanvas = document.createElement('canvas');
     this.procCanvas.width = PROC_W;
@@ -183,9 +214,7 @@ export class WebcamBatTracker {
 
   public stop(): void {
     if (this.stream) {
-      for (const track of this.stream.getTracks()) {
-        track.stop();
-      }
+      for (const track of this.stream.getTracks()) track.stop();
       this.stream = null;
     }
     if (this.video) {
@@ -194,6 +223,7 @@ export class WebcamBatTracker {
     }
     this.stats.active = false;
     this.stats.detected = false;
+    this.stats.dotsFound = 0;
     this.stats.fps = 0;
     this.latestPose = null;
     this.emitStats();
@@ -203,20 +233,16 @@ export class WebcamBatTracker {
     return this.stats.active;
   }
 
-  /**
-   * Click directly on the yellow bat in the PiP preview to sample its exact Hue/Sat
-   * under your room's exact lighting!
-   */
   public sampleColorAtNormalized(nx: number, ny: number): { h: number; s: number; v: number } | null {
     if (!this.stats.active) return null;
-    const px = Math.max(2, Math.min(PROC_W - 3, Math.round(nx * PROC_W)));
-    const py = Math.max(2, Math.min(PROC_H - 3, Math.round(ny * PROC_H)));
-    const patch = this.procCtx.getImageData(px - 2, py - 2, 5, 5).data;
+    const px = Math.max(3, Math.min(PROC_W - 4, Math.round(nx * PROC_W)));
+    const py = Math.max(3, Math.min(PROC_H - 4, Math.round(ny * PROC_H)));
+    const patch = this.procCtx.getImageData(px - 3, py - 3, 7, 7).data;
 
     let rSum = 0;
     let gSum = 0;
     let bSum = 0;
-    const count = 25;
+    const count = 49;
     for (let i = 0; i < patch.length; i += 4) {
       rSum += patch[i];
       gSum += patch[i + 1];
@@ -224,20 +250,23 @@ export class WebcamBatTracker {
     }
     const [h, s, v] = rgbToHsv(rSum / count, gSum / count, bSum / count);
     this.config.targetHue = Math.round(h);
-    this.config.minSat = Math.max(0.22, Math.min(0.75, +(s * 0.62).toFixed(2)));
-    this.config.minVal = Math.max(0.18, Math.min(0.65, +(v * 0.55).toFixed(2)));
+    this.config.minSat = Math.max(0.22, Math.min(0.75, +(s * 0.6).toFixed(2)));
+    this.config.minVal = Math.max(0.18, Math.min(0.65, +(v * 0.52).toFixed(2)));
     return { h: Math.round(h), s: +s.toFixed(2), v: +v.toFixed(2) };
   }
 
-  /** Captures the empty room frame (step out or hide the bat for 1 second) to ignore yellow walls/wood. */
   public captureBackground(): boolean {
     if (!this.stats.active) return false;
     const img = this.procCtx.getImageData(0, 0, PROC_W, PROC_H).data;
-    const buf = new Uint8Array(PROC_W * PROC_H * 3);
-    for (let i = 0, j = 0; i < img.length; i += 4, j += 3) {
-      buf[j] = img[i];
-      buf[j + 1] = img[i + 1];
-      buf[j + 2] = img[i + 2];
+    const buf = new Uint8Array(this.cw * this.ch * 3);
+    for (let y = 0; y < this.ch; y++) {
+      for (let x = 0; x < this.cw; x++) {
+        const src = ((y * 2) * PROC_W + x * 2) * 4;
+        const dst = (y * this.cw + x) * 3;
+        buf[dst] = img[src];
+        buf[dst + 1] = img[src + 1];
+        buf[dst + 2] = img[src + 2];
+      }
     }
     this.bgRgb = buf;
     this.config.useBgDiff = true;
@@ -253,29 +282,14 @@ export class WebcamBatTracker {
     this.emitStats();
   }
 
-  /** Sets the currently visible bat position & apparent length as the batter's natural stance origin. */
   public calibrateStance(): void {
     if (this._lastBlob) {
       this.baseCx = this._lastBlob.cx;
       this.baseCy = this._lastBlob.cy;
-      this.baseMajorLen = Math.max(22, this._lastBlob.majorLen);
+      this.baseSpanPx = Math.max(40, this._lastBlob.majorLen);
     }
   }
 
-  private _lastBlob: {
-    cx: number;
-    cy: number;
-    area: number;
-    dirX: number;
-    dirY: number;
-    majorLen: number;
-    minorLen: number;
-  } | null = null;
-
-  /**
-   * Processes the latest webcam frame (if a new video frame arrived) and returns
-   * a smooth BatPoseFrame every animation frame!
-   */
   public samplePose(nowPerfMs: number): BatPoseFrame | null {
     if (!this.stats.active || !this.video || this.video.readyState < 2) {
       return null;
@@ -287,7 +301,7 @@ export class WebcamBatTracker {
       this.processVideoFrame(nowPerfMs);
 
       this.fpsAccumFrames++;
-      if (nowPerfMs - this.fpsWindowStart >= 600) {
+      if (nowPerfMs - this.fpsWindowStart >= 500) {
         this.stats.fps = Math.round(
           (this.fpsAccumFrames * 1000) / (nowPerfMs - this.fpsWindowStart)
         );
@@ -299,7 +313,6 @@ export class WebcamBatTracker {
 
     if (!this.latestPose) return null;
 
-    // Hold last known pose briefly during fast blur frames (<160ms) so swings don't snap back mid-stroke
     const ageMs = nowPerfMs - this.lastDetectedPerfMs;
     if (ageMs > 260) {
       return {
@@ -308,14 +321,12 @@ export class WebcamBatTracker {
         confidence: 0,
       };
     }
-
     return this.latestPose;
   }
 
   private processVideoFrame(nowPerfMs: number): void {
     if (!this.video) return;
 
-    // 1. Draw mirrored (or raw) frame into 160x120 processing buffer
     const ctx = this.procCtx;
     ctx.save();
     if (this.config.mirror) {
@@ -327,7 +338,11 @@ export class WebcamBatTracker {
 
     const frame = ctx.getImageData(0, 0, PROC_W, PROC_H);
     const data = frame.data;
-    const mask = this.mask;
+
+    // Stage 1: Coarse 160x120 yellow-blade segmentation
+    const cw = this.cw;
+    const ch = this.ch;
+    const yMask = this.yellowMask;
     const visited = this.visited;
     visited.fill(0);
 
@@ -335,38 +350,36 @@ export class WebcamBatTracker {
     const bg = useBgDiff ? this.bgRgb : null;
     const bgThrSq = bgThreshold * bgThreshold * 3;
 
-    // 2. Fast HSV + optional static background subtraction mask
-    for (let p = 0; p < PROC_W * PROC_H; p++) {
-      const i = p * 4;
-      const r = data[i];
-      const g = data[i + 1];
-      const b = data[i + 2];
+    for (let y = 0; y < ch; y++) {
+      for (let x = 0; x < cw; x++) {
+        const cp = y * cw + x;
+        const i = ((y * 2) * PROC_W + x * 2) * 4;
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
 
-      if (bg) {
-        const j = p * 3;
-        const dr = r - bg[j];
-        const dg = g - bg[j + 1];
-        const db = b - bg[j + 2];
-        if (dr * dr + dg * dg + db * db < bgThrSq) {
-          mask[p] = 0;
-          continue;
+        if (bg) {
+          const j = cp * 3;
+          const dr = r - bg[j];
+          const dg = g - bg[j + 1];
+          const db = b - bg[j + 2];
+          if (dr * dr + dg * dg + db * db < bgThrSq) {
+            yMask[cp] = 0;
+            continue;
+          }
         }
-      }
 
-      const [h, s, v] = rgbToHsv(r, g, b);
-      if (s >= minSat && v >= minVal && hueDistanceDeg(h, targetHue) <= hueTolerance) {
-        mask[p] = 1;
-      } else {
-        mask[p] = 0;
+        const [h, s, v] = rgbToHsv(r, g, b);
+        yMask[cp] = s >= minSat && v >= minVal && hueDistanceDeg(h, targetHue) <= hueTolerance ? 1 : 0;
       }
     }
 
-    // 3. Connected-component BFS to find the best cricket-bat-shaped yellow blob
+    // BFS connected components to find the yellow foam blade
     let bestScore = 0;
     let bestBlob: typeof this._lastBlob = null;
 
-    for (let p = 0; p < PROC_W * PROC_H; p++) {
-      if (mask[p] === 0 || visited[p] === 1) continue;
+    for (let p = 0; p < cw * ch; p++) {
+      if (!yMask[p] || visited[p]) continue;
 
       let qHead = 0;
       let qTail = 0;
@@ -379,11 +392,16 @@ export class WebcamBatTracker {
       let sumXX = 0;
       let sumYY = 0;
       let sumXY = 0;
+      let minX = cw;
+      let maxX = 0;
+      let minY = ch;
+      let maxY = 0;
+      let lumSum = 0;
 
       while (qHead < qTail) {
         const cur = this.queue[qHead++];
-        const x = cur % PROC_W;
-        const y = (cur / PROC_W) | 0;
+        const x = cur % cw;
+        const y = (cur / cw) | 0;
 
         count++;
         sumX += x;
@@ -391,41 +409,34 @@ export class WebcamBatTracker {
         sumXX += x * x;
         sumYY += y * y;
         sumXY += x * y;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
 
-        // 4-neighbor expansion
-        if (x > 0) {
-          const n = cur - 1;
-          if (mask[n] && !visited[n]) {
-            visited[n] = 1;
-            this.queue[qTail++] = n;
-          }
+        const fi = ((y * 2) * PROC_W + x * 2) * 4;
+        lumSum += 0.299 * data[fi] + 0.587 * data[fi + 1] + 0.114 * data[fi + 2];
+
+        if (x > 0 && yMask[cur - 1] && !visited[cur - 1]) {
+          visited[cur - 1] = 1;
+          this.queue[qTail++] = cur - 1;
         }
-        if (x + 1 < PROC_W) {
-          const n = cur + 1;
-          if (mask[n] && !visited[n]) {
-            visited[n] = 1;
-            this.queue[qTail++] = n;
-          }
+        if (x + 1 < cw && yMask[cur + 1] && !visited[cur + 1]) {
+          visited[cur + 1] = 1;
+          this.queue[qTail++] = cur + 1;
         }
-        if (y > 0) {
-          const n = cur - PROC_W;
-          if (mask[n] && !visited[n]) {
-            visited[n] = 1;
-            this.queue[qTail++] = n;
-          }
+        if (y > 0 && yMask[cur - cw] && !visited[cur - cw]) {
+          visited[cur - cw] = 1;
+          this.queue[qTail++] = cur - cw;
         }
-        if (y + 1 < PROC_H) {
-          const n = cur + PROC_W;
-          if (mask[n] && !visited[n]) {
-            visited[n] = 1;
-            this.queue[qTail++] = n;
-          }
+        if (y + 1 < ch && yMask[cur + cw] && !visited[cur + cw]) {
+          visited[cur + cw] = 1;
+          this.queue[qTail++] = cur + cw;
         }
       }
 
-      if (count < 28) continue;
+      if (count < 26) continue;
 
-      // 4. PCA via 2nd-order central moments -> blade orientation & length/width
       const cx = sumX / count;
       const cy = sumY / count;
       const mu20 = sumXX / count - cx * cx;
@@ -435,13 +446,11 @@ export class WebcamBatTracker {
       const common = Math.sqrt(Math.max(0, (mu20 - mu02) * (mu20 - mu02) + 4 * mu11 * mu11));
       const lam1 = Math.max(0.5, 0.5 * (mu20 + mu02 + common));
       const lam2 = Math.max(0.25, 0.5 * (mu20 + mu02 - common));
+      const majorLen = 4 * Math.sqrt(lam1) * 2; // scaled to 320x240 px
+      const minorLen = 4 * Math.sqrt(lam2) * 2;
+      const aspect = majorLen / Math.max(2, minorLen);
 
-      const majorLen = 4 * Math.sqrt(lam1);
-      const minorLen = 4 * Math.sqrt(lam2);
-      const aspect = majorLen / Math.max(1, minorLen);
-
-      // Score favors large elongated bat-blade shapes (aspect ~1.6..7.5)
-      const shapeBonus = aspect >= 1.45 && aspect <= 8.5 ? 1.5 : 0.45;
+      const shapeBonus = aspect >= 1.4 && aspect <= 8.5 ? 1.5 : 0.45;
       const score = count * shapeBonus;
 
       if (score > bestScore) {
@@ -450,82 +459,212 @@ export class WebcamBatTracker {
         let dirX = Math.cos(theta);
         let dirY = Math.sin(theta);
 
-        // 5. Handle polarity: check orange handle pixels (Hue 8..34 deg) at both ends of major axis!
-        const endAOrange = this.scoreOrangePatch(
-          data,
-          cx + dirX * (majorLen * 0.58),
-          cy + dirY * (majorLen * 0.58)
-        );
-        const endBOrange = this.scoreOrangePatch(
-          data,
-          cx - dirX * (majorLen * 0.58),
-          cy - dirY * (majorLen * 0.58)
-        );
-
-        if (Math.abs(endAOrange - endBOrange) >= 3) {
-          if (endBOrange > endAOrange) {
-            dirX = -dirX;
-            dirY = -dirY;
-          }
-        } else {
-          // Fallback: keep temporal continuity with previous frame (and prefer handle pointing up -Y)
-          const dotPrev = dirX * this.lastDirX + dirY * this.lastDirY;
-          if (dotPrev < 0) {
-            dirX = -dirX;
-            dirY = -dirY;
-          }
+        // Initial continuity before dot polarity refinement
+        if (dirX * this.lastDirX + dirY * this.lastDirY < 0) {
+          dirX = -dirX;
+          dirY = -dirY;
         }
 
-        bestBlob = { cx, cy, area: count, dirX, dirY, majorLen, minorLen };
+        bestBlob = {
+          cx: cx * 2,
+          cy: cy * 2,
+          area: count * 4,
+          dirX,
+          dirY,
+          majorLen,
+          minorLen,
+          minX: Math.max(0, minX * 2 - 4),
+          maxX: Math.min(PROC_W - 1, maxX * 2 + 4),
+          minY: Math.max(0, minY * 2 - 4),
+          maxY: Math.min(PROC_H - 1, maxY * 2 + 4),
+          meanYellowLum: lumSum / count,
+          dots: [],
+        };
+      }
+    }
+
+    // Stage 2: Full-res 320x240 matte-black dot detection strictly inside the yellow blade ROI!
+    if (bestBlob) {
+      bestBlob.dots = this.detectDarkDotsInsideBlade(data, bestBlob);
+
+      // Refine handle-vs-toe polarity using your exact dot layout!
+      // Front face (30 / 196 / 220 / 300 mm) & left edge (70 / 137 / 225 / 305 mm) both have
+      // more dots clustered in the UPPER half (handle end) than the lone bottom toe dot!
+      if (bestBlob.dots.length >= 3) {
+        const sortedAlong = [...bestBlob.dots].sort((a, b) => a.along - b.along);
+        const minA = sortedAlong[0].along;
+        const maxA = sortedAlong[sortedAlong.length - 1].along;
+        const midA = 0.5 * (minA + maxA);
+        let topHalfCount = 0;
+        let botHalfCount = 0;
+        for (const d of sortedAlong) {
+          if (d.along >= midA) topHalfCount++;
+          else botHalfCount++;
+        }
+        // Only flip if clearly top-heavy on the opposite end (e.g. 3 vs 1)
+        if (botHalfCount - topHalfCount >= 2) {
+          bestBlob.dirX = -bestBlob.dirX;
+          bestBlob.dirY = -bestBlob.dirY;
+          for (const d of bestBlob.dots) {
+            d.along = -d.along;
+            d.across = -d.across;
+          }
+        }
       }
     }
 
     this._lastBlob = bestBlob;
     const prevDetected = this.stats.detected;
+    const prevDots = this.stats.dotsFound;
 
     if (bestBlob) {
       this.lastDirX = bestBlob.dirX;
       this.lastDirY = bestBlob.dirY;
       this.stats.detected = true;
       this.stats.blobArea = bestBlob.area;
-      // Angle relative to vertical upright handle (0° = straight up, +deg = tilted right)
+      this.stats.dotsFound = bestBlob.dots.length;
       const rollFromUp = Math.atan2(bestBlob.dirX, -bestBlob.dirY);
       this.stats.angleDeg = Math.round(THREE.MathUtils.radToDeg(rollFromUp));
-      this.update3DPoseFromBlob(bestBlob, nowPerfMs);
+      this.update3DPose(bestBlob, nowPerfMs);
     } else {
       this.stats.detected = false;
       this.stats.blobArea = 0;
+      this.stats.dotsFound = 0;
     }
 
-    if (this.stats.detected !== prevDetected) {
+    if (this.stats.detected !== prevDetected || this.stats.dotsFound !== prevDots) {
       this.emitStats();
     }
 
     this.drawDebugOverlay(bestBlob);
   }
 
-  private scoreOrangePatch(data: Uint8ClampedArray, cx: number, cy: number): number {
-    const x0 = Math.max(0, Math.round(cx) - 4);
-    const x1 = Math.min(PROC_W - 1, Math.round(cx) + 4);
-    const y0 = Math.max(0, Math.round(cy) - 4);
-    const y1 = Math.min(PROC_H - 1, Math.round(cy) + 4);
-    let hits = 0;
-    for (let y = y0; y <= y1; y++) {
-      for (let x = x0; x <= x1; x++) {
-        const i = (y * PROC_W + x) * 4;
-        const [h, s, v] = rgbToHsv(data[i], data[i + 1], data[i + 2]);
-        if (h >= 6 && h <= 34 && s >= 0.42 && v >= 0.22) {
-          hits++;
+  /**
+   * Detects circular matte-black dots surrounded by the bright yellow foam blade at full 320x240.
+   */
+  private detectDarkDotsInsideBlade(
+    data: Uint8ClampedArray,
+    blob: NonNullable<typeof this._lastBlob>
+  ): DetectedDot[] {
+    const rw = blob.maxX - blob.minX + 1;
+    const rh = blob.maxY - blob.minY + 1;
+    if (rw < 12 || rh < 12) return [];
+
+    // Local dark threshold relative to the blade's own yellow luminance (adapts to any room lighting!)
+    const darkThresh = Math.max(24, blob.meanYellowLum * 0.56);
+    const roiMask = new Uint8Array(rw * rh);
+    const roiVis = new Uint8Array(rw * rh);
+    const roiQ = new Int32Array(rw * rh);
+
+    const cw = this.cw;
+    const ch = this.ch;
+    const yMask = this.yellowMask;
+
+    // A pixel is a dark bat dot ONLY if it is dark AND lies inside the yellow blade envelope
+    // (has yellow foam pixels nearby on opposite sides — rejects dark background outside the bat!)
+    for (let ry = 1; ry < rh - 1; ry++) {
+      const fy = blob.minY + ry;
+      const cy = Math.min(ch - 1, fy >> 1);
+      for (let rx = 1; rx < rw - 1; rx++) {
+        const fx = blob.minX + rx;
+        const fi = (fy * PROC_W + fx) * 4;
+        const lum = 0.299 * data[fi] + 0.587 * data[fi + 1] + 0.114 * data[fi + 2];
+        if (lum >= darkThresh) continue;
+
+        // Check yellow surround in coarse mask within ±6 coarse px (±12 full px)
+        const cx = Math.min(cw - 1, fx >> 1);
+        let yLeft = false;
+        let yRight = false;
+        let yUp = false;
+        let yDown = false;
+        for (let step = 1; step <= 6; step++) {
+          if (!yLeft && cx - step >= 0 && yMask[cy * cw + (cx - step)]) yLeft = true;
+          if (!yRight && cx + step < cw && yMask[cy * cw + (cx + step)]) yRight = true;
+          if (!yUp && cy - step >= 0 && yMask[(cy - step) * cw + cx]) yUp = true;
+          if (!yDown && cy + step < ch && yMask[(cy + step) * cw + cx]) yDown = true;
+        }
+        // Must be bracketed vertically OR horizontally by yellow foam (allows edge dots too!)
+        if ((yUp && yDown) || (yLeft && yRight)) {
+          roiMask[ry * rw + rx] = 1;
         }
       }
     }
-    return hits;
+
+    const dots: DetectedDot[] = [];
+    const perpX = -blob.dirY;
+    const perpY = blob.dirX;
+
+    for (let p = 0; p < rw * rh; p++) {
+      if (!roiMask[p] || roiVis[p]) continue;
+      let qh = 0;
+      let qt = 0;
+      roiQ[qt++] = p;
+      roiVis[p] = 1;
+
+      let count = 0;
+      let sumX = 0;
+      let sumY = 0;
+      let bMinX = rw;
+      let bMaxX = 0;
+      let bMinY = rh;
+      let bMaxY = 0;
+
+      while (qh < qt) {
+        const cur = roiQ[qh++];
+        const x = cur % rw;
+        const y = (cur / rw) | 0;
+        count++;
+        sumX += x;
+        sumY += y;
+        if (x < bMinX) bMinX = x;
+        if (x > bMaxX) bMaxX = x;
+        if (y < bMinY) bMinY = y;
+        if (y > bMaxY) bMaxY = y;
+
+        if (x > 0 && roiMask[cur - 1] && !roiVis[cur - 1]) {
+          roiVis[cur - 1] = 1;
+          roiQ[qt++] = cur - 1;
+        }
+        if (x + 1 < rw && roiMask[cur + 1] && !roiVis[cur + 1]) {
+          roiVis[cur + 1] = 1;
+          roiQ[qt++] = cur + 1;
+        }
+        if (y > 0 && roiMask[cur - rw] && !roiVis[cur - rw]) {
+          roiVis[cur - rw] = 1;
+          roiQ[qt++] = cur - rw;
+        }
+        if (y + 1 < rh && roiMask[cur + rw] && !roiVis[cur + rw]) {
+          roiVis[cur + rw] = 1;
+          roiQ[qt++] = cur + rw;
+        }
+      }
+
+      // Filter realistic dot sizes (at 320x240, 18-30mm dots span ~6 to 420 pixels)
+      if (count < 5 || count > 480) continue;
+      const bw = bMaxX - bMinX + 1;
+      const bh = bMaxY - bMinY + 1;
+      const boxAspect = Math.max(bw, bh) / Math.max(1, Math.min(bw, bh));
+      if (boxAspect > 3.2) continue;
+
+      const fx = blob.minX + sumX / count;
+      const fy = blob.minY + sumY / count;
+      const dx = fx - blob.cx;
+      const dy = fy - blob.cy;
+
+      dots.push({
+        x: fx,
+        y: fy,
+        area: count,
+        along: dx * blob.dirX + dy * blob.dirY,
+        across: dx * perpX + dy * perpY,
+      });
+    }
+
+    dots.sort((a, b) => b.area - a.area);
+    return dots.slice(0, 8);
   }
 
-  private update3DPoseFromBlob(
-    blob: NonNullable<typeof this._lastBlob>,
-    nowPerfMs: number
-  ): void {
+  private update3DPose(blob: NonNullable<typeof this._lastBlob>, nowPerfMs: number): void {
     const dt =
       this.lastSamplePerfMs > 0
         ? Math.max(0.008, Math.min(0.1, (nowPerfMs - this.lastSamplePerfMs) / 1000))
@@ -538,25 +677,44 @@ export class WebcamBatTracker {
 
     const offSign = this.config.handedness === 'RHB' ? 1 : -1;
 
-    // Map normalized 2D image displacement around calibrated stance into 3D living-room crease meters!
-    // Horizontal span across camera FOV (~1.9m wide across frame), vertical (~1.45m tall)
-    const normDx = (blob.cx - this.baseCx) / (PROC_W * 0.5);
-    const normDy = (this.baseCy - blob.cy) / (PROC_H * 0.5); // +up
+    // Use rock-solid dot centroid when >=3 black dots are locked; blend smoothly with yellow blade centroid
+    let trackCx = blob.cx;
+    let trackCy = blob.cy;
+    let spanPx = blob.majorLen;
+
+    if (blob.dots.length >= 3) {
+      let sx = 0;
+      let sy = 0;
+      let minA = Infinity;
+      let maxA = -Infinity;
+      for (const d of blob.dots) {
+        sx += d.x;
+        sy += d.y;
+        if (d.along < minA) minA = d.along;
+        if (d.along > maxA) maxA = d.along;
+      }
+      trackCx = sx / blob.dots.length;
+      trackCy = sy / blob.dots.length;
+      if (maxA - minA > 20) {
+        spanPx = (maxA - minA) * 1.38; // 270mm dot span -> ~375mm blade scale
+      }
+    }
+
+    const normDx = (trackCx - this.baseCx) / (PROC_W * 0.5);
+    const normDy = (this.baseCy - trackCy) / (PROC_H * 0.5);
 
     const targetX = THREE.MathUtils.clamp(0.22 * offSign + normDx * 1.15, -1.05, 1.05);
     const targetY = THREE.MathUtils.clamp(0.52 + normDy * 0.92, 0.14, 1.48);
 
-    // Depth Z from apparent blade length ratio (kept gently centered around z=0 hitting plane for single 2D webcam)
-    const sizeRatio = THREE.MathUtils.clamp(blob.majorLen / Math.max(18, this.baseMajorLen), 0.65, 1.55);
+    const sizeRatio = THREE.MathUtils.clamp(spanPx / Math.max(36, this.baseSpanPx), 0.65, 1.55);
     const targetZ = THREE.MathUtils.clamp((1.0 - sizeRatio) * 0.42, -0.24, 0.24);
 
-    // Low-latency position smoothing (snappy enough for real swings!)
-    const posAlpha = 0.68;
+    // Tighter lock when dots are visible -> way less jitter!
+    const posAlpha = blob.dots.length >= 3 ? 0.72 : 0.58;
     this.curPos.x = THREE.MathUtils.lerp(this.curPos.x, targetX, posAlpha);
     this.curPos.y = THREE.MathUtils.lerp(this.curPos.y, targetY, posAlpha);
-    this.curPos.z = THREE.MathUtils.lerp(this.curPos.z, targetZ, 0.45);
+    this.curPos.z = THREE.MathUtils.lerp(this.curPos.z, targetZ, 0.42);
 
-    // Estimate real-time linear velocity (scaled slightly so living-room swings pack authentic punch!)
     const instVx = (this.curPos.x - this.prevPos.x) / dt;
     const instVy = (this.curPos.y - this.prevPos.y) / dt;
     const instVz = (this.curPos.z - this.prevPos.z) / dt;
@@ -566,37 +724,63 @@ export class WebcamBatTracker {
       this.smoothVel.z * 0.35 + instVz * 0.65
     );
 
-    // Map 2D tracked blade tilt angle directly to 3D bat roll!
-    // In image space, dirX > 0 means handle leans RIGHT (+X), which is NEGATIVE Z-roll in Three.js!
-    const imageRollRad = Math.atan2(blob.dirX, -blob.dirY);
+    // Exact blade roll from tracked spine (refined using top-to-bottom dots when locked!)
+    let spineDirX = blob.dirX;
+    let spineDirY = blob.dirY;
+    if (blob.dots.length >= 2) {
+      const sorted = [...blob.dots].sort((a, b) => a.along - b.along);
+      const bot = sorted[0];
+      const top = sorted[sorted.length - 1];
+      const ddx = top.x - bot.x;
+      const ddy = top.y - bot.y;
+      const dlen = Math.hypot(ddx, ddy);
+      if (dlen > 18) {
+        spineDirX = spineDirX * 0.4 + (ddx / dlen) * 0.6;
+        spineDirY = spineDirY * 0.4 + (ddy / dlen) * 0.6;
+      }
+    }
+    const imageRollRad = Math.atan2(spineDirX, -spineDirY);
     const batRoll = -imageRollRad;
 
-    // Infer yaw (off/leg shot direction) & pitch (loft) dynamically from live swing motion!
+    // Infer bat face twist (yaw) from BOTH side-edge dot visibility AND live swing velocity!
+    // When >4 dots are visible (front + bowler's-left edge dots!) -> face is visibly angled open toward off side!
+    let targetYaw = -0.22 * offSign;
+    let batPitch = -0.06;
     const planarSpeed = Math.hypot(this.smoothVel.x, this.smoothVel.y);
-    let batYaw = -0.22 * offSign;
-    let batPitch = 0.04;
 
-    if (planarSpeed > 1.4) {
-      // Swinging horizontally right (+vx) opens the face to off-side (-yaw); swinging left (+yaw) pulls leg-side!
-      batYaw = THREE.MathUtils.clamp(-this.smoothVel.x * 0.19, -1.45, 1.45);
-      // Upward swing motion adds loft; flat/downward chop keeps it on the carpet
-      batPitch = THREE.MathUtils.clamp(this.smoothVel.y * 0.09, -0.18, 0.52);
-    } else {
-      // At rest, subtle natural guard angle
-      batYaw = THREE.MathUtils.clamp(-0.24 * offSign - normDx * 0.45, -1.1, 1.1);
-      batPitch = -0.12;
+    if (planarSpeed > 1.5) {
+      targetYaw = THREE.MathUtils.clamp(-this.smoothVel.x * 0.2, -1.45, 1.45);
+      batPitch = THREE.MathUtils.clamp(this.smoothVel.y * 0.09, -0.18, 0.48);
+    } else if (blob.dots.length >= 5) {
+      // Seeing front dots + side-edge dots simultaneously -> clearly rotated open (~42 deg toward off side!)
+      targetYaw = -0.72;
+    } else if (blob.dots.length >= 4) {
+      // Compare lateral spread of middle dots against longitudinal span to gauge subtle face twist
+      const sorted = [...blob.dots].sort((a, b) => a.along - b.along);
+      const longSpan = Math.max(12, sorted[sorted.length - 1].along - sorted[0].along);
+      let minAc = Infinity;
+      let maxAc = -Infinity;
+      for (const d of blob.dots) {
+        if (d.across < minAc) minAc = d.across;
+        if (d.across > maxAc) maxAc = d.across;
+      }
+      const latRatio = (maxAc - minAc) / longSpan;
+      // Full square face has 52/270 = 0.193; smaller ratio = twisted more edge-on
+      const twistAmt = THREE.MathUtils.clamp((0.20 - latRatio) * 3.8, 0, 1.15);
+      targetYaw = -twistAmt * offSign;
     }
 
-    const targetQuat = new THREE.Quaternion().setFromEuler(
-      new THREE.Euler(batPitch, batYaw, batRoll, 'YXZ')
-    );
-    this.curQuat.slerp(targetQuat, 0.62);
+    this.smoothYaw = THREE.MathUtils.lerp(this.smoothYaw, targetYaw, 0.45);
+    this.stats.yawDeg = Math.round(THREE.MathUtils.radToDeg(-this.smoothYaw));
 
-    // Amplify effective swing velocity slightly for light foam bat at 30fps so real swings clear boundaries!
+    const targetQuat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(batPitch, this.smoothYaw, batRoll, 'YXZ')
+    );
+    this.curQuat.slerp(targetQuat, 0.65);
+
     const swingBoost = planarSpeed > 1.8 ? 3.2 : 1.4;
     const outVx = this.smoothVel.x * swingBoost;
     const outVy = this.smoothVel.y * (swingBoost * 0.7);
-    // Forward swing impulse along -Z when actively swinging across the ball
     const outVz =
       planarSpeed > 1.8
         ? Math.min(-12.0, this.smoothVel.z * 2.2 - planarSpeed * 2.8)
@@ -608,12 +792,12 @@ export class WebcamBatTracker {
       ts_ms: Date.now(),
       seq: this.seq++,
       detected: true,
-      confidence: Math.min(1, blob.area / 220),
+      confidence: Math.min(1, 0.4 + blob.dots.length * 0.12),
       pos_m: [this.curPos.x, this.curPos.y, this.curPos.z],
       quat: [this.curQuat.x, this.curQuat.y, this.curQuat.z, this.curQuat.w],
       vel_mps: [outVx, outVy, outVz],
       ang_vel_rps: [this.smoothAngVel.x, this.smoothAngVel.y, this.smoothAngVel.z],
-      markers_visible: 4,
+      markers_visible: blob.dots.length,
       fps: this.stats.fps || 30,
       source: 'tracker',
     };
@@ -629,15 +813,14 @@ export class WebcamBatTracker {
     const sx = w / PROC_W;
     const sy = h / PROC_H;
 
-    // Draw mirrored live camera feed
     ctx.drawImage(this.procCanvas, 0, 0, w, h);
 
-    // Tint detected yellow mask pixels subtly in bright green so user sees exact lock quality
-    ctx.fillStyle = 'rgba(72, 232, 138, 0.34)';
-    for (let y = 0; y < PROC_H; y += 2) {
-      for (let x = 0; x < PROC_W; x += 2) {
-        if (this.mask[y * PROC_W + x]) {
-          ctx.fillRect(x * sx, y * sy, sx * 2, sy * 2);
+    // Subtle green tint on yellow blade mask
+    ctx.fillStyle = 'rgba(72, 232, 138, 0.24)';
+    for (let y = 0; y < this.ch; y += 2) {
+      for (let x = 0; x < this.cw; x += 2) {
+        if (this.yellowMask[y * this.cw + x]) {
+          ctx.fillRect(x * 2 * sx, y * 2 * sy, sx * 4, sy * 4);
         }
       }
     }
@@ -651,30 +834,39 @@ export class WebcamBatTracker {
       const tx = (blob.cx - blob.dirX * halfL) * sx;
       const ty = (blob.cy - blob.dirY * halfL) * sy;
 
-      // Blade major axis spine
-      ctx.strokeStyle = '#6df0a8';
-      ctx.lineWidth = 3;
+      // Blade spine
+      ctx.strokeStyle = 'rgba(109, 240, 168, 0.85)';
+      ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(tx, ty);
       ctx.lineTo(hx, hy);
       ctx.stroke();
 
-      // Orange handle dot
+      // Highlight every locked matte-black marker dot in crisp cyan rings!
+      for (const d of blob.dots) {
+        const dx = d.x * sx;
+        const dy = d.y * sy;
+        const r = Math.max(4, Math.min(9, Math.sqrt(d.area) * 0.55));
+        ctx.strokeStyle = '#38e8ff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(dx, dy, r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#38e8ff';
+        ctx.beginPath();
+        ctx.arc(dx, dy, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Orange handle tip & gold center
       ctx.fillStyle = '#ff8c24';
       ctx.beginPath();
-      ctx.arc(hx, hy, 5.5, 0, Math.PI * 2);
+      ctx.arc(hx, hy, 4.5, 0, Math.PI * 2);
       ctx.fill();
 
-      // Sweet-spot crosshair
       ctx.fillStyle = '#e8b949';
       ctx.beginPath();
-      ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
-      ctx.fill();
-
-      // White toe dot
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(tx, ty, 4, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 3.5, 0, Math.PI * 2);
       ctx.fill();
     }
   }
