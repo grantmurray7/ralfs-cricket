@@ -47,7 +47,9 @@ class TrackerServer:
             distance_m=args.distance_m,
             pitch_deg=args.pitch_deg,
         )
-        self.estimator = BatPoseEstimator(self.calib, threshold=args.threshold)
+        self.estimator = BatPoseEstimator(
+            self.calib, mode=args.mode, threshold=args.threshold
+        )
         self.synthetic = SyntheticSwingSource()
         self.cam: GlobalShutterCamera | None = None
 
@@ -198,10 +200,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--simulate", action="store_true", help="Stream synthetic 240Hz swings without a camera")
     p.add_argument("--camera", type=int, default=0, help="USB camera device index")
-    p.add_argument("--width", type=int, default=640)
-    p.add_argument("--height", type=int, default=480)
-    p.add_argument("--fps", type=int, default=240)
-    p.add_argument("--exposure", type=float, default=-8.0, help="Manual UVC exposure value")
+    p.add_argument("--width", type=int, default=1280)
+    p.add_argument("--height", type=int, default=800)
+    p.add_argument("--fps", type=int, default=120)
+    p.add_argument("--mode", choices=["dark_dots", "bright_ir"], default="dark_dots", help="dark_dots for matte black dots on yellow bat, bright_ir for IR/retroreflective")
+    p.add_argument("--exposure", type=float, default=-7.0, help="Manual UVC exposure value")
     p.add_argument("--threshold", type=int, default=215, help="Retroreflective/IR blob brightness threshold")
     p.add_argument("--mount", choices=["below_tv", "above_tv"], default="below_tv")
     p.add_argument("--height-m", type=float, default=0.85, help="Camera mount height above floor (m)")

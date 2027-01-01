@@ -11,17 +11,22 @@ from camera import GlobalShutterCamera
 
 
 def print_marker_blueprint() -> None:
-    print("\n=== Ralf's Cricket — Half-Size Bat Marker Placement Blueprint ===")
-    print(f"Bat length: {DEFAULT_BAT.total_length_m * 1000:.0f} mm  |  Blade: {DEFAULT_BAT.blade_length_m * 1000:.0f} x {DEFAULT_BAT.blade_width_m * 1000:.0f} mm")
-    print("Place 4 circular retroreflective / IR-reflective dots (12-15 mm diameter) on the FRONT striking face:")
-    print("Measured from the bottom TOE of the bat (sweet spot is 130 mm above toe):\n")
-    for idx, (name, (x, y, _)) in enumerate(zip(DEFAULT_BAT.marker_names, DEFAULT_BAT.markers_m)):
-        from_toe_mm = (y + DEFAULT_BAT.sweet_spot_from_toe_m) * 1000.0
-        horiz_mm = x * 1000.0
-        side = "center" if abs(horiz_mm) < 1 else (f"{abs(horiz_mm):.0f} mm RIGHT of center" if horiz_mm > 0 else f"{abs(horiz_mm):.0f} mm LEFT of center")
-        print(f"  M{idx} ({name:14s}): {from_toe_mm:5.0f} mm up from toe, {side}")
-    print("\nNote: M1 and M2 are intentionally offset by 40 mm vertically so monochrome/IR cameras")
-    print("      resolve all 4 markers uniquely without needing colored dots.\n")
+    print("\n=== Ralf's Cricket — Decathlon Foam Bat 11-Dot Spec ===")
+    print(
+        f"Blade: {DEFAULT_BAT.blade_length_m * 1000:.0f} mm long | "
+        f"{DEFAULT_BAT.blade_width_top_m * 1000:.0f} -> {DEFAULT_BAT.blade_width_bottom_m * 1000:.0f} mm wide | "
+        f"{DEFAULT_BAT.blade_thickness_m * 1000:.0f} mm thick"
+    )
+    print("Measured from bottom TOE (sweet spot = 130 mm above toe):\n")
+    for m in DEFAULT_BAT.all_markers:
+        from_toe_mm = (m.pos_m[1] + DEFAULT_BAT.sweet_spot_from_toe_m) * 1000.0
+        x_mm = m.pos_m[0] * 1000.0
+        z_mm = m.pos_m[2] * 1000.0
+        print(
+            f"  {m.name:3s} [{m.face:5s}, {m.diameter_mm:2.0f}mm]: "
+            f"{from_toe_mm:5.0f} mm from toe | x={x_mm:+6.1f} mm | z={z_mm:+5.1f} mm"
+        )
+    print()
 
 
 def benchmark_camera(index: int, fps: int, seconds: float = 3.0) -> None:
