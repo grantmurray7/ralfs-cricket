@@ -50,24 +50,22 @@ def _y_local(height_from_toe_mm: float, sweet_spot_mm: float = 130.0) -> float:
 def _build_decathlon_markers() -> tuple[BatMarker, ...]:
     half_t = 0.015  # 30 mm thick blade -> front face at z = -0.015 m
     front_normal = (0.0, 0.0, -1.0)
-    left_normal = (-1.0, 0.0, 0.0)
-    right_normal = (1.0, 0.0, 0.0)
+    # In our crease frame (+X = batter's right / off-side, -Z = facing bowler/camera):
+    # Looking AT the front face from the bowler/camera, the LEFT side of the photo is +X!
+    bowler_left_normal = (1.0, 0.0, 0.0)
 
     return (
-        # Front face (4 large dots, asymmetric middle pair F1/F2 offset 24 mm vertically)
+        # Front face (4 large dots matching photo: higher middle dot is on bowler's left = +X)
         BatMarker("F0", "front", (0.000, _y_local(300.0), -half_t), front_normal, 28.0),
-        BatMarker("F1", "front", (-0.026, _y_local(220.0), -half_t), front_normal, 28.0),
-        BatMarker("F2", "front", (0.026, _y_local(196.0), -half_t), front_normal, 28.0),
+        BatMarker("F1", "front", (0.026, _y_local(220.0), -half_t), front_normal, 28.0),
+        BatMarker("F2", "front", (-0.026, _y_local(196.0), -half_t), front_normal, 28.0),
         BatMarker("F3", "front", (0.000, _y_local(30.0), -half_t), front_normal, 28.0),
-        # Left edge (4 smaller dots, exact measured heights: 70 / 137 / 225 / 305 mm)
-        BatMarker("L0", "left", (-_half_width_at_height_m(70.0), _y_local(70.0), 0.0), left_normal, 18.0),
-        BatMarker("L1", "left", (-_half_width_at_height_m(137.0), _y_local(137.0), 0.0), left_normal, 18.0),
-        BatMarker("L2", "left", (-_half_width_at_height_m(225.0), _y_local(225.0), 0.0), left_normal, 18.0),
-        BatMarker("L3", "left", (-_half_width_at_height_m(305.0), _y_local(305.0), 0.0), left_normal, 18.0),
-        # Right edge (3 smaller dots, ~1:2 gap: 80 / 155 mm)
-        BatMarker("R0", "right", (_half_width_at_height_m(65.0), _y_local(65.0), 0.0), right_normal, 18.0),
-        BatMarker("R1", "right", (_half_width_at_height_m(145.0), _y_local(145.0), 0.0), right_normal, 18.0),
-        BatMarker("R2", "right", (_half_width_at_height_m(300.0), _y_local(300.0), 0.0), right_normal, 18.0),
+        # Bowler's-left edge (batter's off-side / outside edge, +X): 4 drawn dots (70 / 137 / 225 / 305 mm)
+        BatMarker("L0", "left", (_half_width_at_height_m(70.0), _y_local(70.0), 0.0), bowler_left_normal, 18.0),
+        BatMarker("L1", "left", (_half_width_at_height_m(137.0), _y_local(137.0), 0.0), bowler_left_normal, 18.0),
+        BatMarker("L2", "left", (_half_width_at_height_m(225.0), _y_local(225.0), 0.0), bowler_left_normal, 18.0),
+        BatMarker("L3", "left", (_half_width_at_height_m(305.0), _y_local(305.0), 0.0), bowler_left_normal, 18.0),
+        # Bowler's-right edge (-X, batter's leg-side) omitted until its 3 dots are drawn
     )
 
 
