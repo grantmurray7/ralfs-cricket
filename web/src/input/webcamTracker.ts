@@ -539,7 +539,9 @@ export class WebcamBatTracker {
   }
 
   /**
-   * Detects circular matte-black dots on ONLY the cropped 640x480 bat ROI (2x sharper dots, <1ms CPU!).
+   * Detects ONLY genuine matte-black circular dots strictly inside the yellow foam blade at 640x480.
+   * Rejects shadows, edges, and random fragments via contrast, 3-sided yellow surround,
+   * circular fill-ratio (pi/4 ~= 0.785), tight aspect ratio, and blade-interior bounds.
    */
   private detectDarkDotsInsideBlade(
     blob: NonNullable<typeof this._lastBlob>
@@ -548,10 +550,10 @@ export class WebcamBatTracker {
     const rh = blob.maxY - blob.minY + 1;
     if (rw < 16 || rh < 16) return [];
 
-    // Only read pixels inside the tight cropped bat box from the 640x480 canvas!
     const roiData = this.procCtx.getImageData(blob.minX, blob.minY, rw, rh).data;
 
-    const darkThresh = Math.max(24, blob.meanYellowLum * 0.56);
+    // Matte black ink is much darker than shadows on bright yellow foam (<44% of yellow luminance)
+    const darkThresh = Math.max(20, blob.meanYellowLum * 0.44);
     const roiMask = new Uint8Array(rw * rh);
     const roiVis = new Uint8Array(rw * rh);
     const roiQ = new Int32Array(rw * rh);
@@ -569,18 +571,20 @@ export class WebcamBatTracker {
         const lum = 0.299 * roiData[fi] + 0.587 * roiData[fi + 1] + 0.114 * roiData[fi + 2];
         if (lum >= darkThresh) continue;
 
+        // Require bright yellow foam on at least 3 of 4 cardinal directions within ±4 coarse px!
+        // Rejects background gaps, dark table edges, and fingers outside the yellow bat.
         const cx = Math.min(cw - 1, fx >> 2);
-        let yLeft = false;
-        let yRight = false;
-        let yUp = false;
-        let yDown = false;
-        for (let step = 1; step <= 6; step++) {
-          if (!yLeft && cx - step >= 0 && yMask[cy * cw + (cx - step)]) yLeft = true;
-          if (!yRight && cx + step < cw && yMask[cy * cw + (cx + step)]) yRight = true;
-          if (!yUp && cy - step >= 0 && yMask[(cy - step) * cw + cx]) yUp = true;
-          if (!yDown && cy + step < ch && yMask[(cy + step) * cw + cx]) yDown = true;
+        let yLeft = 0;
+        let yRight = 0;
+        let yUp = 0;
+        let yDown = 0;
+        for (let step = 1; step <= 4; step++) {
+          if (!yLeft && cx - step >= 0 && yMask[cy * cw + (cx - step)]) yLeft = 1;
+          if (!yRight && cx + step < cw && yMask[cy * cw + (cx + step)]) yRight = 1;
+          if (!yUp && cy - step >= 0 && yMask[(cy - step) * cw + cx]) yUp = 1;
+          if (!yDown && cy + step < ch && yMask[(cy + step) * cw + cx]) yDown = 1;
         }
-        if ((yUp && yDown) || (yLeft && yRight)) {
+        if (yLeft + yRight + yUp + yDown >= 3) {
           roiMask[ry * rw + rx] = 1;
         }
       }
@@ -589,6 +593,12 @@ export class WebcamBatTracker {
     const dots: DetectedDot[] = [];
     const perpX = -blob.dirY;
     const perpY = blob.dirX;
+
+    // Scale valid dot pixel area dynamically with apparent blade area (kills tiny noise specks!)
+    const minDotArea = Math.max(24, Math.round(blob.area * 0.0024));
+    const maxDotArea = Math.max(240, Math.round(blob.area * 0.055));
+    const maxAlong = blob.majorLen * 0.54;
+    const maxAcross = Math.max(20, blob.minorLen * 0.6);
 
     for (let p = 0; p < rw * rh; p++) {
       if (!roiMask[p] || roiVis[p]) continue;
@@ -635,25 +645,31 @@ export class WebcamBatTracker {
         }
       }
 
-      // Realistic dot pixel areas at 640x480 (~16 to 1800 pixels)
-      if (count < 14 || count > 1900) continue;
+      if (count < minDotArea || count > maxDotArea) continue;
+
       const bw = bMaxX - bMinX + 1;
       const bh = bMaxY - bMinY + 1;
+      if (bw < 5 || bh < 5) continue;
+
+      // Reject elongated slivers/cracks (true circles stay near 1.0..1.9 even foreshortened on side edge)
       const boxAspect = Math.max(bw, bh) / Math.max(1, Math.min(bw, bh));
-      if (boxAspect > 3.2) continue;
+      if (boxAspect > 2.0) continue;
+
+      // True circle/ellipse fill ratio inside its bounding box is pi/4 (~0.785); fragments & L-shapes drop <0.5
+      const fillRatio = count / (bw * bh);
+      if (fillRatio < 0.52 || fillRatio > 0.96) continue;
 
       const fx = blob.minX + sumX / count;
       const fy = blob.minY + sumY / count;
       const dx = fx - blob.cx;
       const dy = fy - blob.cy;
+      const along = dx * blob.dirX + dy * blob.dirY;
+      const across = dx * perpX + dy * perpY;
 
-      dots.push({
-        x: fx,
-        y: fy,
-        area: count,
-        along: dx * blob.dirX + dy * blob.dirY,
-        across: dx * perpX + dy * perpY,
-      });
+      // Must sit physically inside the blade silhouette
+      if (Math.abs(along) > maxAlong || Math.abs(across) > maxAcross) continue;
+
+      dots.push({ x: fx, y: fy, area: count, along, across });
     }
 
     dots.sort((a, b) => b.area - a.area);
@@ -673,87 +689,56 @@ export class WebcamBatTracker {
 
     const offSign = this.config.handedness === 'RHB' ? 1 : -1;
 
-    // Use rock-solid dot centroid when >=3 black dots are locked; blend smoothly with yellow blade centroid
-    let trackCx = blob.cx;
-    let trackCy = blob.cy;
-    let spanPx = blob.majorLen;
-
-    if (blob.dots.length >= 3) {
-      let sx = 0;
-      let sy = 0;
-      let minA = Infinity;
-      let maxA = -Infinity;
-      for (const d of blob.dots) {
-        sx += d.x;
-        sy += d.y;
-        if (d.along < minA) minA = d.along;
-        if (d.along > maxA) maxA = d.along;
-      }
-      trackCx = sx / blob.dots.length;
-      trackCy = sy / blob.dots.length;
-      if (maxA - minA > 20) {
-        spanPx = (maxA - minA) * 1.38; // 270mm dot span -> ~375mm blade scale
-      }
-    }
-
-    const normDx = (trackCx - this.baseCx) / (PROC_W * 0.5);
-    const normDy = (this.baseCy - trackCy) / (PROC_H * 0.5);
+    // Anchor position to the stable yellow blade centroid (thousands of pixels — never jumps when a dot flickers!)
+    const normDx = (blob.cx - this.baseCx) / (PROC_W * 0.5);
+    const normDy = (this.baseCy - blob.cy) / (PROC_H * 0.5);
 
     const targetX = THREE.MathUtils.clamp(0.22 * offSign + normDx * 1.15, -1.05, 1.05);
     const targetY = THREE.MathUtils.clamp(0.52 + normDy * 0.92, 0.14, 1.48);
 
-    const sizeRatio = THREE.MathUtils.clamp(spanPx / Math.max(36, this.baseSpanPx), 0.65, 1.55);
+    const sizeRatio = THREE.MathUtils.clamp(blob.majorLen / Math.max(40, this.baseSpanPx), 0.65, 1.55);
     const targetZ = THREE.MathUtils.clamp((1.0 - sizeRatio) * 0.42, -0.24, 0.24);
 
-    // Tighter lock when dots are visible -> way less jitter!
-    const posAlpha = blob.dots.length >= 3 ? 0.72 : 0.58;
+    // Adaptive One-Euro-style smoothing:
+    // Rock-steady when holding guard still (deadband + heavy smoothing), instant zero-lag during real swings!
+    const moveDist = Math.hypot(targetX - this.curPos.x, targetY - this.curPos.y);
+    const posAlpha =
+      moveDist < 0.018
+        ? 0.08
+        : moveDist < 0.06
+          ? THREE.MathUtils.lerp(0.14, 0.52, (moveDist - 0.018) / 0.042)
+          : 0.82;
+
     this.curPos.x = THREE.MathUtils.lerp(this.curPos.x, targetX, posAlpha);
     this.curPos.y = THREE.MathUtils.lerp(this.curPos.y, targetY, posAlpha);
-    this.curPos.z = THREE.MathUtils.lerp(this.curPos.z, targetZ, 0.42);
+    this.curPos.z = THREE.MathUtils.lerp(this.curPos.z, targetZ, posAlpha * 0.55);
 
     const instVx = (this.curPos.x - this.prevPos.x) / dt;
     const instVy = (this.curPos.y - this.prevPos.y) / dt;
     const instVz = (this.curPos.z - this.prevPos.z) / dt;
     this.smoothVel.set(
-      this.smoothVel.x * 0.35 + instVx * 0.65,
-      this.smoothVel.y * 0.35 + instVy * 0.65,
-      this.smoothVel.z * 0.35 + instVz * 0.65
+      this.smoothVel.x * 0.45 + instVx * 0.55,
+      this.smoothVel.y * 0.45 + instVy * 0.55,
+      this.smoothVel.z * 0.45 + instVz * 0.55
     );
 
-    // Exact blade roll from tracked spine (refined using top-to-bottom dots when locked!)
-    let spineDirX = blob.dirX;
-    let spineDirY = blob.dirY;
-    if (blob.dots.length >= 2) {
-      const sorted = [...blob.dots].sort((a, b) => a.along - b.along);
-      const bot = sorted[0];
-      const top = sorted[sorted.length - 1];
-      const ddx = top.x - bot.x;
-      const ddy = top.y - bot.y;
-      const dlen = Math.hypot(ddx, ddy);
-      if (dlen > 18) {
-        spineDirX = spineDirX * 0.4 + (ddx / dlen) * 0.6;
-        spineDirY = spineDirY * 0.4 + (ddy / dlen) * 0.6;
-      }
-    }
-    const imageRollRad = Math.atan2(spineDirX, -spineDirY);
+    // Stable blade roll from yellow blade PCA spine (never snaps when a single dot drops!)
+    const imageRollRad = Math.atan2(blob.dirX, -blob.dirY);
     const batRoll = -imageRollRad;
 
-    // Infer bat face twist (yaw) from BOTH side-edge dot visibility AND live swing velocity!
-    // When >4 dots are visible (front + bowler's-left edge dots!) -> face is visibly angled open toward off side!
+    // Infer bat face twist (yaw) from filtered dots + live swing velocity
     let targetYaw = -0.22 * offSign;
     let batPitch = -0.06;
     const planarSpeed = Math.hypot(this.smoothVel.x, this.smoothVel.y);
 
-    if (planarSpeed > 1.5) {
+    if (planarSpeed > 1.6) {
       targetYaw = THREE.MathUtils.clamp(-this.smoothVel.x * 0.2, -1.45, 1.45);
       batPitch = THREE.MathUtils.clamp(this.smoothVel.y * 0.09, -0.18, 0.48);
     } else if (blob.dots.length >= 5) {
-      // Seeing front dots + side-edge dots simultaneously -> clearly rotated open (~42 deg toward off side!)
       targetYaw = -0.72;
     } else if (blob.dots.length >= 4) {
-      // Compare lateral spread of middle dots against longitudinal span to gauge subtle face twist
       const sorted = [...blob.dots].sort((a, b) => a.along - b.along);
-      const longSpan = Math.max(12, sorted[sorted.length - 1].along - sorted[0].along);
+      const longSpan = Math.max(18, sorted[sorted.length - 1].along - sorted[0].along);
       let minAc = Infinity;
       let maxAc = -Infinity;
       for (const d of blob.dots) {
@@ -761,18 +746,18 @@ export class WebcamBatTracker {
         if (d.across > maxAc) maxAc = d.across;
       }
       const latRatio = (maxAc - minAc) / longSpan;
-      // Full square face has 52/270 = 0.193; smaller ratio = twisted more edge-on
-      const twistAmt = THREE.MathUtils.clamp((0.20 - latRatio) * 3.8, 0, 1.15);
+      const twistAmt = THREE.MathUtils.clamp((0.2 - latRatio) * 3.5, 0, 1.15);
       targetYaw = -twistAmt * offSign;
     }
 
-    this.smoothYaw = THREE.MathUtils.lerp(this.smoothYaw, targetYaw, 0.45);
+    const rotAlpha = planarSpeed > 1.6 ? 0.65 : 0.16;
+    this.smoothYaw = THREE.MathUtils.lerp(this.smoothYaw, targetYaw, rotAlpha);
     this.stats.yawDeg = Math.round(THREE.MathUtils.radToDeg(-this.smoothYaw));
 
     const targetQuat = new THREE.Quaternion().setFromEuler(
       new THREE.Euler(batPitch, this.smoothYaw, batRoll, 'YXZ')
     );
-    this.curQuat.slerp(targetQuat, 0.65);
+    this.curQuat.slerp(targetQuat, rotAlpha);
 
     const swingBoost = planarSpeed > 1.8 ? 3.2 : 1.4;
     const outVx = this.smoothVel.x * swingBoost;
