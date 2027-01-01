@@ -125,7 +125,8 @@ export class MatchEngine {
       ballVel: THREE.Vector3,
       bouncedAfterHit: boolean,
       stepDt: number
-    ) => { fielderName: string; isCatch: boolean } | null
+    ) => { fielderName: string; isCatch: boolean } | null,
+    extraDepthM = 0
   ): void {
     const safeDt = Math.min(dt, 0.05);
     this.phaseTimer += safeDt;
@@ -217,7 +218,8 @@ export class MatchEngine {
           this.subBatPos,
           this.subBatQuat,
           batVel,
-          batAngVel
+          batAngVel,
+          extraDepthM
         );
         if (telemetry) {
           this.currentTelemetry = telemetry;

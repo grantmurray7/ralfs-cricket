@@ -10,6 +10,7 @@ import { MatchEngine } from './engine/matchEngine';
 import { SoundEngine } from './audio/soundEngine';
 import { TrackerClient } from './input/trackerClient';
 import { DevSwingInput, SHOT_PRESETS } from './input/devInput';
+import { WebcamBatTracker } from './input/webcamTracker';
 import { BroadcastHud } from './ui/hud';
 
 function bootstrap(): void {
@@ -86,13 +87,17 @@ function bootstrap(): void {
     },
   });
 
-  // 5. Hardware WebSocket Bridge + Dev Swing Simulator
+  // 5. Hardware WebSocket Bridge + Browser Webcam Yellow-Bat Tracker + Mouse/Preset Simulator
   const tracker = new TrackerClient((status) => {
     hud?.updateTracker(status);
   });
   if (localStorage.getItem('ralfs_tracker_autoconnect') === '1') {
     tracker.connect('ws://localhost:8765');
   }
+
+  const webcam = new WebcamBatTracker(devConfig.handedness, (stats) => {
+    hud?.updateWebcamStats(stats);
+  });
 
   const devInput = new DevSwingInput(container, devConfig, (active, x0, y0, x1, y1) => {
     hud?.drawSwipeVector(active, x0, y0, x1, y1);
@@ -148,6 +153,7 @@ function bootstrap(): void {
         ballVisuals.setTrajectoryVisible(devConfig.showTrajectory);
         if (patch.handedness) {
           tracker.setHandedness(patch.handedness);
+          webcam.config.handedness = patch.handedness;
         }
         hud.updateConfigs(bowlingConfig, devConfig);
       },
@@ -164,6 +170,33 @@ function bootstrap(): void {
       },
       onCalibrateTracker: () => tracker.calibrateZero(),
       onTriggerRemoteSimSwing: () => tracker.triggerRemoteSyntheticSwing('cover_drive'),
+      onToggleWebcam: async (debugCanvas) => {
+        sound.unlock();
+        if (webcam.isActive()) {
+          webcam.stop();
+          return false;
+        }
+        webcam.attachDebugCanvas(debugCanvas);
+        const ok = await webcam.start();
+        if (ok) {
+          // Default hands-free Auto-Bowl ON when switching to webcam bat so player can step back!
+          bowlingConfig.autoBowl = true;
+          hud.updateConfigs(bowlingConfig, devConfig);
+        }
+        return ok;
+      },
+      onWebcamPickColor: (nx, ny) => webcam.sampleColorAtNormalized(nx, ny),
+      onWebcamZeroStance: () => webcam.calibrateStance(),
+      onWebcamToggleBg: () => {
+        if (webcam.stats.hasBackground) {
+          webcam.clearBackground();
+          return false;
+        }
+        return webcam.captureBackground();
+      },
+      onWebcamTolerance: (tolDeg) => {
+        webcam.config.hueTolerance = tolDeg;
+      },
     }
   );
 
@@ -208,14 +241,22 @@ function bootstrap(): void {
     const dt = Math.min((now - lastTime) / 1000, 0.05);
     lastTime = now;
 
-    // Select active bat pose source: live Python WebSocket tracker takes priority when streaming!
+    // Input Priority:
+    //  1. Live 240Hz Python Global-Shutter USB Tracker (ws://localhost:8765)
+    //  2. Browser Webcam Foam-Bat Tracker (when enabled & bat detected)
+    //  3. Mouse / Preset Simulator
+    const webcamPose = webcam.isActive() ? webcam.samplePose(now) : null;
+    const usingWebcam = Boolean(webcamPose && webcamPose.detected);
+
     const pose = tracker.isStreamingLive()
       ? tracker.latestPose!
-      : devInput.samplePose(dt, match.activeBall);
+      : usingWebcam
+        ? webcamPose!
+        : devInput.samplePose(dt, match.activeBall);
 
     batRig.applyPose(pose);
 
-    // Step cricket match & 240Hz physics
+    // Step cricket match & 240Hz physics (give generous 2D-depth margin in single-webcam mode)
     match.update(
       dt,
       batRig.currentPos,
@@ -229,7 +270,8 @@ function bootstrap(): void {
         const res = actors.updateFieldersForBall(ballPos, ballVel, bouncedAfterHit, stepDt);
         if (!res) return null;
         return { fielderName: res.fielder.name, isCatch: res.isCatch };
-      }
+      },
+      usingWebcam ? 0.16 : 0
     );
 
     // Animate bowler run-up
@@ -277,7 +319,9 @@ function bootstrap(): void {
     }
 
     // Show quick onboarding guide only before the first couple deliveries
-    hud.setGuideVisible(match.state.phase === 'ready' && match.state.ballsBowled < 3);
+    hud.setGuideVisible(
+      !webcam.isActive() && match.state.phase === 'ready' && match.state.ballsBowled < 3
+    );
 
     // Update TV camera rig
     cameraRig.update(

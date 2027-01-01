@@ -27,12 +27,14 @@ export function resolveBatBallCollision(
   batPos: THREE.Vector3,
   batQuat: THREE.Quaternion,
   batVel: THREE.Vector3,
-  batAngVel: THREE.Vector3
+  batAngVel: THREE.Vector3,
+  extraDepthM = 0
 ): ImpactTelemetry | null {
   if (ball.hitByBat) return null;
 
   // Quick broadphase bounding sphere check (bat half-length ~0.5m)
-  if (ball.pos.distanceToSquared(batPos) > 0.65 * 0.65) {
+  const broadR = 0.68 + extraDepthM;
+  if (ball.pos.distanceToSquared(batPos) > broadR * broadR) {
     return null;
   }
 
@@ -44,11 +46,11 @@ export function resolveBatBallCollision(
 
   // Blade AABB in bat-local coordinates:
   // Sweet spot is at y = 0; toe at y = -0.13, shoulder at y = +0.27
-  const halfW = BAT_SPEC.bladeWidthM * 0.5 + 0.025; // natural sweet-spot forgiveness
-  const minY = -BAT_SPEC.sweetSpotFromToeM - 0.03;
-  const maxY = BAT_SPEC.bladeLengthM - BAT_SPEC.sweetSpotFromToeM + 0.03;
+  const halfW = BAT_SPEC.bladeWidthM * 0.5 + 0.025 + extraDepthM * 0.25;
+  const minY = -BAT_SPEC.sweetSpotFromToeM - 0.03 - extraDepthM * 0.25;
+  const maxY = BAT_SPEC.bladeLengthM - BAT_SPEC.sweetSpotFromToeM + 0.03 + extraDepthM * 0.25;
   // Account for opposing bat+ball travel across a single 1/240s tick so fast swings never tunnel!
-  const halfT = BAT_SPEC.bladeThicknessM * 0.5 + 0.055;
+  const halfT = BAT_SPEC.bladeThicknessM * 0.5 + 0.055 + extraDepthM;
 
   // Sample 8 points along the swept segment [prev -> cur] to prevent tunneling at 150km/h!
   const hitRadius = BALL_RADIUS_M * 1.25;

@@ -12,6 +12,7 @@ import type {
 } from '../types/cricket';
 import { SHOT_PRESETS } from '../input/devInput';
 import { renderWagonWheelSvg } from './wagonWheel';
+import type { WebcamTrackerStats } from '../input/webcamTracker';
 
 export interface HudCallbacks {
   onBowlNow: () => void;
@@ -25,6 +26,11 @@ export interface HudCallbacks {
   onConnectTracker: (url: string) => void;
   onCalibrateTracker: () => void;
   onTriggerRemoteSimSwing: () => void;
+  onToggleWebcam: (debugCanvas: HTMLCanvasElement) => Promise<boolean>;
+  onWebcamPickColor: (nx: number, ny: number) => { h: number; s: number; v: number } | null;
+  onWebcamZeroStance: () => void;
+  onWebcamToggleBg: () => boolean;
+  onWebcamTolerance: (tolDeg: number) => void;
 }
 
 type DrawerTab = 'match' | 'bowl' | 'swing' | 'tracker';
@@ -34,6 +40,15 @@ export class BroadcastHud {
   private activeTab: DrawerTab = 'match';
   private muted = false;
   private cameraMode: CameraMode = 'batter';
+  private webcamStats: WebcamTrackerStats = {
+    active: false,
+    detected: false,
+    fps: 0,
+    blobArea: 0,
+    angleDeg: 0,
+    hasBackground: false,
+    error: null,
+  };
 
   private matchState: MatchState;
   private bowlingConfig: BowlingConfig;
@@ -47,6 +62,13 @@ export class BroadcastHud {
   private timingCursor!: HTMLElement;
   private timingLabel!: HTMLElement;
   private guideBar!: HTMLElement;
+  private webcamPip!: HTMLElement;
+  private webcamCanvas!: HTMLCanvasElement;
+  private webcamLockBadge!: HTMLElement;
+  private webcamPickTip!: HTMLElement;
+  private webcamBgBtn!: HTMLButtonElement;
+  private webcamBtn!: HTMLButtonElement;
+  private webcamAutoBowlChk!: HTMLInputElement;
 
   private readonly root: HTMLElement;
   private readonly cb: HudCallbacks;
@@ -120,15 +142,41 @@ export class BroadcastHud {
         </div>
 
         <div class="top-right-controls hud-interactive">
-          <div class="status-chip" id="tracker-pill" title="Python OpenCV Tracker Bridge">
+          <div class="status-chip" id="tracker-pill" title="Active Bat Input Source">
             <span class="status-dot sim" id="tracker-dot"></span>
             <span id="tracker-pill-text">Mouse / Sim</span>
           </div>
+          <button class="hud-btn" id="btn-webcam" title="Track your yellow foam bat with the laptop webcam">Webcam Bat</button>
           <button class="hud-btn" id="btn-cam" title="Switch Camera View (V)">Cam: Batter</button>
           <button class="hud-btn" id="btn-mute" title="Toggle Audio">Sound On</button>
           <button class="hud-btn" id="btn-drawer" title="Open Settings, Bowling & Wagon Wheel (Tab)">Controls</button>
         </div>
       </header>
+
+      <section class="webcam-pip hidden hud-interactive" id="webcam-pip" aria-label="Webcam Foam Bat Tracker">
+        <div class="webcam-pip-head">
+          <span>Yellow Bat Tracker</span>
+          <span class="webcam-lock-badge" id="webcam-lock-badge">SEARCHING</span>
+        </div>
+        <div class="webcam-canvas-wrap" title="Click directly on the yellow bat blade to lock its color">
+          <canvas id="webcam-debug-canvas" width="224" height="168"></canvas>
+        </div>
+        <div class="webcam-pick-tip" id="webcam-pick-tip">
+          Click the yellow bat above to calibrate color
+        </div>
+        <div class="webcam-pip-btns">
+          <button class="webcam-mini-btn" id="btn-wc-zero">Zero Stance</button>
+          <button class="webcam-mini-btn" id="btn-wc-bg">Ignore Room BG</button>
+        </div>
+        <div class="webcam-slider-row">
+          <span>Color Tol</span>
+          <input type="range" id="rng-wc-tol" min="8" max="36" step="2" value="16" style="width:125px" />
+        </div>
+        <label class="webcam-slider-row" style="cursor:pointer">
+          <span>Hands-Free Auto-Bowl</span>
+          <input type="checkbox" id="chk-wc-autobowl" />
+        </label>
+      </section>
 
       <div class="center-callout-wrap">
         <div class="event-banner" id="event-banner">
@@ -183,6 +231,14 @@ export class BroadcastHud {
     this.timingCursor = this.root.querySelector('#timing-cursor') as HTMLElement;
     this.timingLabel = this.root.querySelector('#timing-label') as HTMLElement;
     this.guideBar = this.root.querySelector('#guide-bar') as HTMLElement;
+    this.webcamPip = this.root.querySelector('#webcam-pip') as HTMLElement;
+    this.webcamCanvas = this.root.querySelector('#webcam-debug-canvas') as HTMLCanvasElement;
+    this.webcamLockBadge = this.root.querySelector('#webcam-lock-badge') as HTMLElement;
+    this.webcamPickTip = this.root.querySelector('#webcam-pick-tip') as HTMLElement;
+    this.webcamBgBtn = this.root.querySelector('#btn-wc-bg') as HTMLButtonElement;
+    this.webcamBtn = this.root.querySelector('#btn-webcam') as HTMLButtonElement;
+    this.webcamAutoBowlChk = this.root.querySelector('#chk-wc-autobowl') as HTMLInputElement;
+
     this.resizeSwipeCanvas();
     window.addEventListener('resize', () => this.resizeSwipeCanvas());
 
@@ -195,6 +251,43 @@ export class BroadcastHud {
     });
     this.root.querySelector('#btn-cam')!.addEventListener('click', () => this.cycleCamera());
     this.root.querySelector('#btn-drawer')!.addEventListener('click', () => this.toggleDrawer());
+
+    this.webcamBtn.addEventListener('click', async () => {
+      await this.cb.onToggleWebcam(this.webcamCanvas);
+    });
+
+    this.webcamCanvas.addEventListener('click', (e) => {
+      const rect = this.webcamCanvas.getBoundingClientRect();
+      const nx = (e.clientX - rect.left) / Math.max(1, rect.width);
+      const ny = (e.clientY - rect.top) / Math.max(1, rect.height);
+      const picked = this.cb.onWebcamPickColor(nx, ny);
+      if (picked) {
+        this.webcamPickTip.textContent = `Locked Bat Color (Hue ${picked.h}°, Sat ${Math.round(
+          picked.s * 100
+        )}%)`;
+      }
+    });
+
+    this.root.querySelector('#btn-wc-zero')!.addEventListener('click', () => {
+      this.cb.onWebcamZeroStance();
+      this.webcamPickTip.textContent = 'Stance zeroed to current bat position!';
+    });
+
+    this.webcamBgBtn.addEventListener('click', () => {
+      const hasBg = this.cb.onWebcamToggleBg();
+      this.webcamBgBtn.textContent = hasBg ? 'Clear Room BG' : 'Ignore Room BG';
+      this.webcamPickTip.textContent = hasBg
+        ? 'Static room background ignored!'
+        : 'Room background filter cleared.';
+    });
+
+    this.root.querySelector('#rng-wc-tol')!.addEventListener('input', (e) => {
+      this.cb.onWebcamTolerance(Number((e.target as HTMLInputElement).value));
+    });
+
+    this.webcamAutoBowlChk.addEventListener('change', (e) => {
+      this.cb.onUpdateBowling({ autoBowl: (e.target as HTMLInputElement).checked });
+    });
 
     this.root.querySelectorAll('.drawer-tab').forEach((el) => {
       el.addEventListener('click', () => {
@@ -303,26 +396,59 @@ export class BroadcastHud {
 
   public updateTracker(status: TrackerStatus): void {
     this.trackerStatus = status;
-    const dot = this.root.querySelector('#tracker-dot')!;
-    const txt = this.root.querySelector('#tracker-pill-text')!;
-    if (status.connected) {
-      dot.className = 'status-dot live';
-      txt.textContent =
-        status.mode === 'camera'
-          ? `USB Cam ${status.measuredFps}Hz`
-          : `Tracker Sim ${status.measuredFps}Hz`;
-    } else {
-      dot.className = 'status-dot sim';
-      txt.textContent = 'Sim Input (Mouse/Keys)';
-    }
+    this.syncInputStatusPill();
     if (this.activeTab === 'tracker') {
       this.renderDrawerBody();
+    }
+  }
+
+  public updateWebcamStats(stats: WebcamTrackerStats): void {
+    this.webcamStats = stats;
+    this.webcamPip.classList.toggle('hidden', !stats.active);
+    this.webcamBtn.classList.toggle('active', stats.active);
+    this.webcamBtn.textContent = stats.active ? 'Stop Webcam' : 'Webcam Bat';
+    this.webcamBgBtn.textContent = stats.hasBackground ? 'Clear Room BG' : 'Ignore Room BG';
+    this.webcamAutoBowlChk.checked = this.bowlingConfig.autoBowl;
+
+    if (stats.error) {
+      this.webcamPickTip.textContent = stats.error;
+    }
+
+    if (stats.detected) {
+      this.webcamLockBadge.className = 'webcam-lock-badge locked';
+      this.webcamLockBadge.textContent = `LOCKED ${stats.fps || 30}Hz`;
+    } else {
+      this.webcamLockBadge.className = 'webcam-lock-badge';
+      this.webcamLockBadge.textContent = 'SEARCHING';
+    }
+
+    this.syncInputStatusPill();
+  }
+
+  private syncInputStatusPill(): void {
+    const dot = this.root.querySelector('#tracker-dot')!;
+    const txt = this.root.querySelector('#tracker-pill-text')!;
+    if (this.trackerStatus.connected) {
+      dot.className = 'status-dot live';
+      txt.textContent =
+        this.trackerStatus.mode === 'camera'
+          ? `240Hz Cam ${this.trackerStatus.measuredFps}Hz`
+          : `Tracker Sim ${this.trackerStatus.measuredFps}Hz`;
+    } else if (this.webcamStats.active) {
+      dot.className = this.webcamStats.detected ? 'status-dot live' : 'status-dot sim';
+      txt.textContent = this.webcamStats.detected
+        ? `Webcam Bat ${this.webcamStats.fps || 30}Hz`
+        : 'Webcam: Show Yellow Bat';
+    } else {
+      dot.className = 'status-dot sim';
+      txt.textContent = 'Mouse / Sim';
     }
   }
 
   public updateConfigs(bowling: BowlingConfig, dev: DevSwingConfig): void {
     this.bowlingConfig = bowling;
     this.devConfig = dev;
+    this.webcamAutoBowlChk.checked = bowling.autoBowl;
     this.renderDrawerBody();
   }
 
